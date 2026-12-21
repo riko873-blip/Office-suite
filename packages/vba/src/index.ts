@@ -1,2 +1,10 @@
 export * from "./cfb";
 export * from "./ovba";
+export * from "./values";
+export * from "./ast";
+export { parseModule, Parser } from "./parser";
+export { tokenize, VbaSyntaxError } from "./lexer";
+export { Runtime, ClassInstance, ErrObject, type VbaHost, type ModuleSource } from "./interpreter";
+export { VbCollection } from "./collection";
+export { vbaFormat } from "./builtins";
+export { compareValues, likeMatch } from "./operators";

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { OpcPackage } from "@office/ooxml";
-import { decompress, readVbaProject, visibleCode } from "../src";
+import { Runtime, decompress, readVbaProject, visibleCode } from "../src";
 
 const hex = (s: string) => Uint8Array.from(s.trim().split(/\s+/).map((h) => parseInt(h, 16)));
 const text = (b: Uint8Array) => new TextDecoder("latin1").decode(b);
@@ -37,6 +37,9 @@ describe.skipIf(!samples || !existsSync(samples))("real .xlsm files", () => {
         expect(m.source).toMatch(/Attribute VB_Name = "/);
         expect(visibleCode(m.source)).not.toMatch(/^Attribute VB_/m);
       }
+      // Every module parses and module-level constants evaluate.
+      const rt = new Runtime(proj.modules.map((m) => ({ name: m.name, kind: m.kind, source: m.source })));
+      expect(rt.listMacros().length).toBeGreaterThan(0);
     });
   }
 });
