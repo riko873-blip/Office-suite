@@ -34,7 +34,7 @@ type Menu =
   | { kind: "shapes"; x: number; y: number }
   | { kind: "palette"; x: number; y: number; target: "font" | "fill" | "outline" };
 
-const PALETTE = ["#000000", "#FFFFFF", "#7F7F7F", "#C00000", "#FF0000", "#FFC000", "#FFFF00", "#92D050", "#00B050", "#00B0F0", "#0070C0", "#002060", "#7030A0", "#B7472A"];
+const PALETTE = ["#000000", "#FFFFFF", "#7F7F7F", "#C00000", "#FF0000", "#FFC000", "#FFFF00", "#92D050", "#00B050", "#00B0F0", "#0070C0", "#002060", "#7030A0", "#C2541D"];
 
 export function App() {
   const [doc, setDoc] = useState<PptxDocument | null>(null);

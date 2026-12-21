@@ -1,6 +1,6 @@
 /* Shared look for all Office Suite apps. Each app sets --accent. */
 :root {
-  --accent: #b7472a;
+  --accent: #3c4a5c;
   --accent-fg: #ffffff;
   --bg: #f3f3f3;
   --panel: #ffffff;

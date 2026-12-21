@@ -1,4 +1,4 @@
-:root { --accent: #b7472a; }
+:root { --accent: #c2541d; }
 .sl-main { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .sl-thumbs { width: 200px; overflow-y: auto; background: var(--bg); border-right: 1px solid var(--border); padding: 8px 8px 8px 4px; }
 .sl-thumb { display: flex; gap: 4px; margin-bottom: 10px; cursor: pointer; align-items: flex-start; }
