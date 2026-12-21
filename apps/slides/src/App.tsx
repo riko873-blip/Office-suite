@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppShell, Ribbon, RibbonGroup, RibbonButton, Dialog, openFile, saveFile, readPath, isTauri, baseName, useIsPhone, PhoneShell, PhoneButton } from "@office/ui";
+import { AppShell, Ribbon, RibbonGroup, RibbonButton, Dialog, openFile, saveFile, readPath, isTauri, baseName, useIsPhone, PhoneShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconRow, PhoneIconBtn, PhoneGrid } from "@office/ui";
 import { PptxDocument, relsOf } from "./model/presentation";
 import { buildScene, type Scene } from "./model/scene";
 import * as edit from "./model/edit";
@@ -723,15 +723,8 @@ export function App() {
         <PhoneButton icon="✕" label="Deselect" onClick={() => setSelected(null)} />
         {sel.kind === "shape" && <PhoneButton icon="✎" label="Edit text" onClick={() => startEditing(sel.key)} />}
         {sel.kind === "shape" && <PhoneButton icon={<b>B</b>} label="Bold" active={fmtState.bold} onClick={() => toggle("bold")} />}
-        {sel.kind === "shape" && <PhoneButton icon="A⁺" label="Bigger" onClick={() => grow(1)} />}
-        {sel.kind === "shape" && <PhoneButton icon="A⁻" label="Smaller" onClick={() => grow(-1)} />}
-        {sel.kind === "shape" && <PhoneButton icon="≡" label="Center" onClick={() => align("ctr")} />}
-        {sel.kind === "shape" && <PhoneButton icon="•≡" label="Bullets" onClick={() => bullets("bullet")} />}
         {sel.kind !== "table" && <PhoneButton icon="🪣" label="Fill" onClick={() => setMenu(bottomMenu("fill"))} />}
-        {sel.kind !== "table" && <PhoneButton icon="▢" label="Outline" onClick={() => setMenu(bottomMenu("outline"))} />}
         <PhoneButton icon="⧉" label="Duplicate" onClick={() => { copySelected(); paste(); }} />
-        <PhoneButton icon="⤒" label="To front" onClick={() => arrange("front")} />
-        <PhoneButton icon="⤓" label="To back" onClick={() => arrange("back")} />
         <PhoneButton icon="🗑" label="Delete" onClick={deleteSelected} />
       </>
     ) : (
@@ -740,11 +733,108 @@ export function App() {
         <PhoneButton icon="🅰" label="Text box" onClick={insertTextBox} />
         <PhoneButton icon="◇" label="Shape" onClick={() => setMenu(bottomMenu())} />
         <PhoneButton icon="🖼" label="Picture" onClick={() => void insertPicture()} />
-        <PhoneButton icon="⧉" label="Copy slide" onClick={() => duplicateSlide()} />
-        <PhoneButton icon="◌" label={curPart && attr(doc.slideXml(curPart), "show") === "0" ? "Unhide" : "Hide"} onClick={() => toggleHidden(curIndex)} />
-        <PhoneButton icon="🗑" label="Delete slide" disabled={slides.length <= 1} onClick={() => deleteSlide()} />
+
       </>
     );
+    const noShape = !sel;
+    const noText = !sel || sel.kind !== "shape";
+    const tabs = !doc ? undefined : [
+      {
+        id: "home",
+        label: "Home",
+        content: (
+          <>
+            <PhoneGroup title="Font">
+              <div className="sl-phone-fontrow">
+                <select className="sl-phone-select" disabled={noText} value={fmtState.font} onChange={(e) => setFont(e.target.value)}>
+                  {[...new Set([fmtState.font, ...FONTS].filter(Boolean))].map((f) => (
+                    <option key={f} value={f}>{f}</option>
+                  ))}
+                </select>
+                <PhoneIconBtn icon="−" label="Smaller" disabled={noText} onClick={() => grow(-1)} />
+                <span className="sl-phone-size">{fmtState.size ?? ""}</span>
+                <PhoneIconBtn icon="+" label="Bigger" disabled={noText} onClick={() => grow(1)} />
+              </div>
+              <PhoneIconRow>
+                <PhoneIconBtn icon={<b>B</b>} label="Bold" active={fmtState.bold} disabled={noText} onClick={() => toggle("bold")} />
+                <PhoneIconBtn icon={<i>I</i>} label="Italic" active={fmtState.italic} disabled={noText} onClick={() => toggle("italic")} />
+                <PhoneIconBtn icon={<u>U</u>} label="Underline" active={fmtState.underline} disabled={noText} onClick={() => toggle("underline")} />
+                <PhoneIconBtn icon={<span style={{ borderBottom: "3px solid #c00000" }}>A</span>} label="Font color" disabled={noText} onClick={() => setMenu(bottomMenu("font"))} />
+              </PhoneIconRow>
+            </PhoneGroup>
+            <PhoneGroup title="Paragraph">
+              <PhoneIconRow>
+                <PhoneIconBtn icon="⯇≡" label="Align left" disabled={noText} onClick={() => align("l")} />
+                <PhoneIconBtn icon="≡" label="Center" disabled={noText} onClick={() => align("ctr")} />
+                <PhoneIconBtn icon="≡⯈" label="Align right" disabled={noText} onClick={() => align("r")} />
+                <PhoneIconBtn icon="☰" label="Justify" disabled={noText} onClick={() => align("just")} />
+              </PhoneIconRow>
+              <PhoneIconRow>
+                <PhoneIconBtn icon="•≡" label="Bullets" disabled={noText} onClick={() => bullets("bullet")} />
+                <PhoneIconBtn icon="1≡" label="Numbering" disabled={noText} onClick={() => bullets("number")} />
+                <PhoneIconBtn icon="✕≡" label="No bullets" disabled={noText} onClick={() => bullets("none")} />
+              </PhoneIconRow>
+            </PhoneGroup>
+            <PhoneGroup title="Shape">
+              <PhoneCmd icon="🪣" label="Shape fill" disabled={noShape || sel?.kind === "table"} onClick={() => setMenu(bottomMenu("fill"))} />
+              <PhoneCmd icon="▢" label="Shape outline" disabled={noShape || sel?.kind === "table"} onClick={() => setMenu(bottomMenu("outline"))} />
+              <PhoneCmd icon="⤒" label="Bring to front" disabled={noShape} onClick={() => arrange("front")} />
+              <PhoneCmd icon="⤓" label="Send to back" disabled={noShape} onClick={() => arrange("back")} />
+              <PhoneCmd icon="⧉" label="Duplicate" disabled={noShape} onClick={() => { copySelected(); paste(); }} />
+              <PhoneCmd icon="🗑" label="Delete" disabled={noShape} onClick={deleteSelected} />
+            </PhoneGroup>
+          </>
+        ),
+      },
+      {
+        id: "insert",
+        label: "Insert",
+        content: (
+          <>
+            <PhoneGroup>
+              <PhoneCmd icon="＋" label="New slide" onClick={() => newSlide()} />
+              <PhoneCmd icon="🅰" label="Text box" onClick={insertTextBox} />
+              <PhoneCmd icon="🖼" label="Picture" onClick={() => void insertPicture()} />
+            </PhoneGroup>
+            <PhoneGroup title="Shapes">
+              <PhoneGrid>
+                {SHAPES.map(([prst, label, icon]) => (
+                  <PhoneButton key={prst} icon={icon} label={label} onClick={() => insertShape(prst)} />
+                ))}
+              </PhoneGrid>
+            </PhoneGroup>
+            <PhoneGroup title="New slide with layout">
+              {layouts.map((l) => (
+                <PhoneCmd key={l} icon="▭" label={doc.layoutName(l)} onClick={() => newSlide(l)} />
+              ))}
+            </PhoneGroup>
+          </>
+        ),
+      },
+      {
+        id: "slides",
+        label: "Slides",
+        content: (
+          <PhoneGroup>
+            <PhoneCmd icon="⧉" label="Duplicate slide" onClick={() => duplicateSlide()} />
+            <PhoneCmd icon="↑" label="Move slide earlier" disabled={curIndex === 0} onClick={() => moveSlide(curIndex, curIndex - 1)} />
+            <PhoneCmd icon="↓" label="Move slide later" disabled={curIndex >= slides.length - 1} onClick={() => moveSlide(curIndex, curIndex + 1)} />
+            <PhoneCmd icon="◌" label={curPart && attr(doc.slideXml(curPart), "show") === "0" ? "Unhide slide" : "Hide slide"} onClick={() => toggleHidden(curIndex)} />
+            <PhoneCmd icon="🗑" label="Delete slide" disabled={slides.length <= 1} onClick={() => deleteSlide()} />
+          </PhoneGroup>
+        ),
+      },
+      {
+        id: "show",
+        label: "Slide Show",
+        content: (
+          <PhoneGroup>
+            <PhoneCmd icon="▶" label="From beginning" onClick={() => { commitEditing.current(); setShowFrom(0); }} />
+            <PhoneCmd icon="⏵" label="From current slide" onClick={() => { commitEditing.current(); setShowFrom(curIndex); }} />
+          </PhoneGroup>
+        ),
+      },
+    ];
     return (
       <>
         <PhoneShell
@@ -752,12 +842,11 @@ export function App() {
           docName={doc ? file.name : undefined}
           dirty={dirty}
           menu={[
-            { label: "New presentation", onClick: newPresentation },
-            { label: "Open…", onClick: open },
-            { label: "Save", onClick: () => void save(), disabled: !doc },
-            { label: "Save as…", onClick: () => void save(true), disabled: !doc },
-            { label: "Present from start", onClick: () => { commitEditing.current(); setShowFrom(0); }, disabled: !doc },
-            { label: "Present this slide", onClick: () => { commitEditing.current(); setShowFrom(curIndex); }, disabled: !doc },
+            { icon: "📄", label: "New", onClick: newPresentation },
+            { icon: "📂", label: "Open", onClick: open },
+            { icon: "💾", label: "Save", onClick: () => void save(), disabled: !doc },
+            { icon: "📑", label: "Save As", onClick: () => void save(true), disabled: !doc },
+            { icon: "▶", label: "Present", onClick: () => { commitEditing.current(); setShowFrom(0); }, disabled: !doc },
           ]}
           actions={doc && (
             <>
@@ -766,16 +855,17 @@ export function App() {
               <button className="os-phone-iconbtn" aria-label="Present" onClick={() => { commitEditing.current(); setShowFrom(curIndex); }}>▶</button>
             </>
           )}
+          tabs={tabs}
           toolbar={toolbar}
-        >
-          {mainArea}
-          {doc && (
-            <div className="sl-phone-main">
-              {canvas}
+          bottomStrip={doc && (
+            <div className="sl-phone-strip">
               <div className="sl-phone-slidebar">Slide {curIndex + 1} of {slides.length}{notes ? " · has notes" : ""}</div>
               {thumbnails}
             </div>
           )}
+        >
+          {mainArea}
+          {doc && <div className="sl-phone-main">{canvas}</div>}
         </PhoneShell>
         {overlays}
       </>

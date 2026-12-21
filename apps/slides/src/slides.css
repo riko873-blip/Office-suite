@@ -55,3 +55,7 @@
 .os-phone .sl-menu button { padding: 12px 18px; font-size: 15px; min-height: 44px; }
 .os-phone .sl-error { font-size: 14px; padding: 10px 12px; }
 .os-phone .sl-welcome .os-btn { min-height: 48px; font-size: 16px; }
+.sl-phone-strip { flex-shrink: 0; }
+.sl-phone-fontrow { display: flex; align-items: center; gap: 6px; padding: 6px 12px; }
+.sl-phone-select { flex: 1; min-width: 0; height: 46px; font: inherit; font-size: 15px; border: 1px solid var(--border); border-radius: 8px; background: #fff; padding: 0 8px; }
+.sl-phone-size { min-width: 36px; text-align: center; font-size: 15px; }
