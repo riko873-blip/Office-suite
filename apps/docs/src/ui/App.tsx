@@ -24,6 +24,10 @@ import {
   changeIndent,
   type DocContext,
 } from "./editor";
+import { useIsPhone } from "./useIsPhone";
+import { Icon } from "./phone/icons";
+import { PhoneRibbon, type RibbonItem, type RibbonTab } from "./phone/PhoneRibbon";
+import { FilePage, rememberRecent } from "./phone/FilePage";
 import { baseName, confirmDiscard, isTauri, openPath, pickAndOpen, saveBytes, startupFile } from "./files";
 
 interface OpenDoc {
@@ -53,6 +57,8 @@ export function App() {
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [, setTick] = useState(0);
+  const phone = useIsPhone();
+  const [menuOpen, setMenuOpen] = useState(false);
   const mount = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const currentRef = useRef(current);
@@ -72,6 +78,7 @@ export function App() {
       const f = path ? await openPath(path) : await pickAndOpen();
       if (!f) return;
       setCurrent(load(f.bytes, f.name, f.path));
+      rememberRecent(f.name, f.path);
       setDirty(false);
       setError(null);
     } catch (e) {
@@ -94,7 +101,10 @@ export function App() {
       const bytes = exportDocx(cur.docx, v.state.doc);
       const written = await saveBytes(bytes, saveAs ? null : cur.path, cur.name, cur.docx.hasMacros);
       if (written === false) return;
-      if (written) setCurrent({ ...cur, path: written, name: baseName(written) });
+      if (written) {
+        setCurrent({ ...cur, path: written, name: baseName(written) });
+        rememberRecent(baseName(written), written);
+      }
       setDirty(false);
       setError(null);
     } catch (e) {
@@ -194,7 +204,8 @@ export function App() {
   const css = useMemo(() => stylesToCss(current.docx.styles, ".page .ProseMirror"), [current.docx]);
   const pg = current.docx.page;
   const pageStyle = {
-    width: `${pg.widthTw / 15}px`,
+    width: "100%",
+    maxWidth: `${pg.widthTw / 15}px`,
     minHeight: `${pg.heightTw / 15}px`,
     padding: `${pg.marginTw.top / 15}px ${pg.marginTw.right / 15}px ${pg.marginTw.bottom / 15}px ${pg.marginTw.left / 15}px`,
   };
@@ -205,9 +216,168 @@ export function App() {
     </button>
   );
 
+  const [readMode, setReadMode] = useState(false);
+  useEffect(() => {
+    view.current?.setProps({ editable: () => !readMode });
+  }, [readMode, current.docx]);
+
+  const cmdBtn = (id: string, label: string, icon: React.ReactNode, cmd: Command, active = false): RibbonItem => ({ id, label, icon, active, onTap: () => run(cmd) });
+  const a = para?.attrs.align;
+  const isVA = (v: string) => (state ? activeMark(state, m.vertAlign)?.attrs.val === v : false);
+  const B = {
+    bold: cmdBtn("b", "Bold", Icon.bold, toggleMark(m.bold), has(m.bold)),
+    italic: cmdBtn("i", "Italic", Icon.italic, toggleMark(m.italic), has(m.italic)),
+    underline: cmdBtn("u", "Underline", Icon.underline, toggleMark(m.underline), has(m.underline)),
+    strike: cmdBtn("s", "Strikethrough", Icon.strike, toggleMark(m.strike), has(m.strike)),
+    sup: cmdBtn("sup", "Superscript", Icon.sup, setMark(m.vertAlign, isVA("superscript") ? null : { val: "superscript" }), isVA("superscript")),
+    sub: cmdBtn("sub", "Subscript", Icon.sub, setMark(m.vertAlign, isVA("subscript") ? null : { val: "subscript" }), isVA("subscript")),
+    clear: cmdBtn("clear", "Clear formatting", Icon.clear, (st, d) => {
+      if (d) d(st.tr.removeMark(st.selection.from, st.selection.to).setStoredMarks([]));
+      return true;
+    }),
+    bullets: cmdBtn("ul", "Bullets", Icon.bullets, toggleList("bullet", ctx), numFmt === "bullet"),
+    numbering: cmdBtn("ol", "Numbering", Icon.numbering, toggleList("decimal", ctx), !!numFmt && numFmt !== "bullet"),
+    outdent: cmdBtn("out", "Decrease indent", Icon.outdent, changeIndent(-1)),
+    indent: cmdBtn("in", "Increase indent", Icon.indent, changeIndent(1)),
+    left: cmdBtn("al", "Align left", Icon.alignLeft, setAlign(null), !a || a === "left" || a === "start"),
+    center: cmdBtn("ac", "Center", Icon.alignCenter, setAlign("center"), a === "center"),
+    right: cmdBtn("ar", "Align right", Icon.alignRight, setAlign("right"), a === "right" || a === "end"),
+    justify: cmdBtn("aj", "Justify", Icon.justify, setAlign("both"), a === "both"),
+  };
+  const sizeSelect: RibbonItem = {
+    id: "size",
+    custom: (
+      <select className="rb-select" aria-label="Font size" value={size ? String(size / 2) : ""} onChange={(e) => run(setMark(m.fontSize, e.target.value ? { hp: Number(e.target.value) * 2 } : null))}>
+        <option value="">Size</option>
+        {size && !SIZES.includes(size / 2) && <option value={String(size / 2)}>{size / 2}</option>}
+        {SIZES.map((s) => (
+          <option key={s} value={String(s)}>{s}</option>
+        ))}
+      </select>
+    ),
+  };
+  const fontSelect: RibbonItem = {
+    id: "font",
+    wide: true,
+    custom: (
+      <select className="rb-select" aria-label="Font" value={font ?? ""} onChange={(e) => run(setMark(m.fontFamily, e.target.value ? { name: e.target.value } : null))}>
+        <option value="">Style font</option>
+        {font && !FONTS.includes(font) && <option value={font}>{font}</option>}
+        {FONTS.map((f) => (
+          <option key={f} value={f}>{f}</option>
+        ))}
+      </select>
+    ),
+  };
+  const colorItems: RibbonItem[] = [
+    { id: "auto", label: "Automatic", icon: <span className="swatch" style={{ background: "#000" }} />, onTap: () => run(setMark(m.color, null)) },
+    ...COLORS.slice(1).map((c) => ({ id: c, label: `#${c}`, icon: <span className="swatch" style={{ background: `#${c}` }} />, onTap: () => run(setMark(m.color, { val: c })) })),
+  ];
+  const highlightItems: RibbonItem[] = [
+    { id: "none", label: "None", icon: <span className="swatch none" />, onTap: () => run(setMark(m.highlight, null)) },
+    ...["yellow", "green", "cyan", "magenta", "red", "lightGray"].map((c) => ({ id: c, label: c, icon: <span className="swatch" style={{ background: HIGHLIGHT_CSS[c] }} />, onTap: () => run(setMark(m.highlight, { val: c })) })),
+  ];
+  const styleChips: RibbonItem = {
+    id: "styles",
+    wide: true,
+    custom: (
+      <div className="style-chips">
+        {styleOptions.slice(0, 12).map((s) => {
+          const st = current.docx.styles.paragraph.find((p) => p.id === s.id);
+          const css = st?.css ?? {};
+          return (
+            <button
+              key={s.id}
+              className={`style-chip ${s.id === styleId ? "on" : ""}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => run(setStyle(s.id === current.docx.styles.defaultParaStyle ? null : s.id))}
+              style={{ color: css.color, fontWeight: css["font-weight"] as never, fontStyle: css["font-style"] as never, fontFamily: css["font-family"] }}
+            >
+              {s.name.replace(/^heading (\d)$/i, "Heading $1")}
+            </button>
+          );
+        })}
+      </div>
+    ),
+  };
+
+  const ribbonTabs: RibbonTab[] = [
+    {
+      id: "home",
+      label: "Home",
+      quick: [B.bold, B.italic, B.underline, B.bullets, B.numbering, B.center],
+      groups: [
+        { label: "Styles", items: [styleChips] },
+        { label: "Font", items: [fontSelect, sizeSelect, B.bold, B.italic, B.underline, B.strike, B.sup, B.sub, B.clear] },
+        { label: "Font color", items: colorItems },
+        { label: "Highlight", items: highlightItems },
+        { label: "Paragraph", items: [B.bullets, B.numbering, B.outdent, B.indent, B.left, B.center, B.right, B.justify] },
+      ],
+    },
+    {
+      id: "insert",
+      label: "Insert",
+      quick: [cmdBtn("tbl", "Table", Icon.table, insertTable(3, 3)), cmdBtn("pb", "Page break", Icon.pageBreak, insertPageBreak)],
+      groups: [
+        {
+          label: "Insert",
+          items: [
+            cmdBtn("tbl", "Table", Icon.table, insertTable(3, 3)),
+            cmdBtn("pb", "Page break", Icon.pageBreak, insertPageBreak),
+            cmdBtn("br", "Line break", Icon.lineBreak, (st, d) => {
+              if (d) d(st.tr.replaceSelectionWith(schema.nodes.hard_break.create()).scrollIntoView());
+              return true;
+            }),
+          ],
+        },
+        {
+          label: "Table",
+          items: [
+            cmdBtn("ra", "Add row", Icon.rowAdd, tableCommands.addRowAfter),
+            cmdBtn("ca", "Add column", Icon.colAdd, tableCommands.addColumnAfter),
+            cmdBtn("rd", "Delete row", Icon.rowDel, tableCommands.deleteRow),
+            cmdBtn("cd", "Delete column", Icon.colDel, tableCommands.deleteColumn),
+          ],
+        },
+      ],
+    },
+    {
+      id: "view",
+      label: "View",
+      quick: [{ id: "read", label: readMode ? "Edit" : "Read mode", icon: readMode ? Icon.edit : Icon.read, active: readMode, onTap: () => setReadMode((r) => !r) }],
+      groups: [
+        {
+          label: "View",
+          items: [{ id: "read", label: readMode ? "Edit" : "Read mode", icon: readMode ? Icon.edit : Icon.read, active: readMode, onTap: () => setReadMode((r) => !r) }],
+        },
+        { label: "Statistics", items: [{ id: "wc", custom: <div className="rb-info">{state ? countWords(state) : 0} words</div>, wide: true }] },
+      ],
+    },
+  ];
+
+  const phoneTop = (
+    <header className="phone-top">
+      <button className="pb" aria-label="File" onClick={() => setMenuOpen(true)}>{Icon.menu}</button>
+      <div className="phone-title">
+        <span className="phone-name">{current.name.replace(/\.(docx|docm)$/i, "")}</span>
+        <span className="phone-sub">{dirty ? "Edited" : "Saved"}</span>
+      </div>
+      <button className="pb" aria-label="Undo" onMouseDown={(e) => e.preventDefault()} onClick={() => run(undo)}>{Icon.undo}</button>
+      <button className="pb" aria-label="Redo" onMouseDown={(e) => e.preventDefault()} onClick={() => run(redo)}>{Icon.redo}</button>
+      {readMode ? (
+        <button className="pb" aria-label="Edit" onClick={() => setReadMode(false)}>{Icon.edit}</button>
+      ) : (
+        <button className="pb" aria-label="Save" onClick={() => void doSave()}>{Icon.save}</button>
+      )}
+    </header>
+  );
+
+  const phoneBottom = <PhoneRibbon tabs={ribbonTabs} hidden={readMode} />;
+
   return (
-    <div className="app">
+    <div className={`app ${phone ? "phone" : ""}`}>
       <style>{css}</style>
+      {phone ? phoneTop : (
       <header className="ribbon">
         <div className="group">
           <button className="tb" title="New (Ctrl+N)" onClick={() => void doNew()}>New</button>
@@ -284,6 +454,7 @@ export function App() {
           {btn("⤓", "Page break (Ctrl+Enter)", false, insertPageBreak)}
         </div>
       </header>
+      )}
       {error && (
         <div className="error" onClick={() => setError(null)}>
           {error}
@@ -295,11 +466,24 @@ export function App() {
           <div ref={mount} />
         </div>
       </main>
-      <footer className="status">
-        <span>{current.path ?? current.name}</span>
-        <span>{dirty ? "Unsaved changes" : "Saved"}</span>
-        <span>{state ? `${countWords(state)} words` : ""}</span>
-      </footer>
+      {phone ? phoneBottom : (
+        <footer className="status">
+          <span>{current.path ?? current.name}</span>
+          <span>{dirty ? "Unsaved changes" : "Saved"}</span>
+          <span>{state ? `${countWords(state)} words` : ""}</span>
+        </footer>
+      )}
+      {menuOpen && (
+        <FilePage
+          onClose={() => setMenuOpen(false)}
+          onNew={() => void doNew()}
+          onOpen={() => void doOpen()}
+          onOpenRecent={(r) => void doOpen(r.path)}
+          onSave={() => void doSave()}
+          onSaveAs={() => void doSave(true)}
+          status={`${current.name} · ${dirty ? "Unsaved changes" : "Saved"}`}
+        />
+      )}
     </div>
   );
 }

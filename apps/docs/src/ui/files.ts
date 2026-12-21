@@ -8,6 +8,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+export const isMobile = typeof navigator !== "undefined" && /Android|iPhone|iPad/i.test(navigator.userAgent);
 
 export interface OpenedFile {
   name: string;
@@ -21,7 +22,17 @@ const FILTERS = [
 ];
 
 export function baseName(path: string): string {
-  return path.split(/[\\/]/).pop() ?? path;
+  // Android gives content:// URIs whose last segment is an encoded id like "primary%3ADocuments%2Fa.docx".
+  let p = path;
+  if (/^content:/i.test(p)) {
+    try {
+      p = decodeURIComponent(p);
+    } catch {
+      /* keep as is */
+    }
+  }
+  const name = p.split(/[\\/:]/).pop() || p;
+  return /\.(docx|docm)$/i.test(name) ? name : name ? `${name}.docx` : "Document.docx";
 }
 
 export async function pickAndOpen(): Promise<OpenedFile | null> {
@@ -59,6 +70,17 @@ export async function saveBytes(bytes: Uint8Array, path: string | null, suggeste
       });
       if (!chosen) return false;
       target = /\.(docx|docm)$/i.test(chosen) ? chosen : `${chosen}.${ext}`;
+    }
+    if (/^content:/i.test(target) || isMobile) {
+      // Android document URIs can't be renamed; write in place. If the app only
+      // got read access to the file it opened, ask where to save instead.
+      try {
+        await writeFile(target, bytes);
+        return target;
+      } catch (e) {
+        if (!path) throw e;
+        return saveBytes(bytes, null, suggestedName, macroEnabled);
+      }
     }
     // Write to a temp file first so a failed save never corrupts the original.
     const tmp = `${target}.saving`;
