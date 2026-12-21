@@ -50,14 +50,51 @@ body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; color: #
   .page { box-shadow: none; width: auto !important; padding: 0 !important; }
 }
 
-/* Phones and narrow windows: one scrolling toolbar row, page fills the width. */
-@media (max-width: 760px) {
-  .ribbon { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 4px; }
-  .ribbon .group { flex: none; }
-  .tb { min-width: 36px; height: 36px; }
-  .ribbon select { height: 36px; }
-  .canvas { padding: 0; }
-  .page { min-height: 100% !important; padding: 16px 14px 120px !important; box-shadow: none; }
-  .page .ProseMirror table { table-layout: auto; }
-  .status span:last-child { display: none; }
+/* ---- Phone layout ------------------------------------------------------
+   Android draws the app edge-to-edge, under the status bar and gesture bar.
+   env(safe-area-inset-*) keeps controls clear of them; the max() fallbacks
+   cover WebViews that report 0. */
+.app.phone { height: 100dvh; background: #fff; }
+.app.phone .canvas { padding: 0; background: #fff; }
+.app.phone .page { min-height: 100% !important; padding: 16px 16px 32px !important; box-shadow: none; max-width: none !important; }
+.app.phone .page .ProseMirror { font-size: 16px; }
+.app.phone .page .ProseMirror table { table-layout: auto; }
+
+.phone-top {
+  display: flex; align-items: center; gap: 2px; flex: none;
+  padding: max(env(safe-area-inset-top), 28px) 4px 4px;
+  background: #2b579a; color: #fff;
 }
+.phone-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
+.phone-top .pb { color: #fff; }
+.phone-top .pb.on { background: rgba(255,255,255,.2); }
+
+.pb {
+  flex: none; min-width: 48px; height: 48px; padding: 0 10px;
+  border: none; border-radius: 8px; background: none; color: #222;
+  font: inherit; font-size: 20px; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.pb.wide { font-size: 15px; }
+.pb:active { background: rgba(0,0,0,.12); }
+.pb.on { background: #d4ddf0; }
+.pb.b { font-weight: bold; } .pb.i { font-style: italic; } .pb.u { text-decoration: underline; } .pb.s { text-decoration: line-through; }
+
+.phone-bottom {
+  display: flex; align-items: center; gap: 2px; flex: none;
+  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  padding: 4px 4px max(env(safe-area-inset-bottom), 12px);
+  background: #f3f3f5; border-top: 1px solid #d0d0d6;
+}
+.phone-bottom::-webkit-scrollbar { display: none; }
+.phone-bottom select { flex: none; height: 44px; font-size: 15px; border: 1px solid #c8c8d0; border-radius: 8px; background: #fff; padding: 0 6px; max-width: 140px; }
+
+.sheet-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 10; display: flex; align-items: flex-end; }
+.sheet {
+  width: 100%; background: #fff; border-radius: 16px 16px 0 0;
+  padding: 8px 0 max(env(safe-area-inset-bottom), 16px);
+  box-shadow: 0 -2px 12px rgba(0,0,0,.2);
+}
+.sheet-head { padding: 12px 20px; font-weight: 600; color: #2b579a; font-size: 15px; }
+.sheet-item { display: block; width: 100%; text-align: left; padding: 0 20px; height: 56px; border: none; background: none; font: inherit; font-size: 17px; color: #222; }
+.sheet-item:active { background: #eef1f7; }
+.sheet-info { padding: 12px 20px 4px; color: #666; font-size: 13px; }
