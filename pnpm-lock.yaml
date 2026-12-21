@@ -33,6 +33,34 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@22.20.8)
 
+  packages/sheets:
+    dependencies:
+      '@office/numfmt':
+        specifier: workspace:*
+        version: link:../numfmt
+      '@office/ooxml':
+        specifier: workspace:*
+        version: link:../ooxml
+      '@office/vba':
+        specifier: workspace:*
+        version: link:../vba
+      fflate:
+        specifier: ^0.8.2
+        version: 0.8.4
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+      '@xmldom/xmldom':
+        specifier: ^0.9.8
+        version: 0.9.12
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@22.20.8)
+
   packages/vba:
     dependencies:
       '@office/numfmt':
