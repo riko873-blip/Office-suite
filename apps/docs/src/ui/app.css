@@ -49,3 +49,15 @@ body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; color: #
   body, .canvas { background: none; padding: 0; overflow: visible; }
   .page { box-shadow: none; width: auto !important; padding: 0 !important; }
 }
+
+/* Phones and narrow windows: one scrolling toolbar row, page fills the width. */
+@media (max-width: 760px) {
+  .ribbon { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 4px; }
+  .ribbon .group { flex: none; }
+  .tb { min-width: 36px; height: 36px; }
+  .ribbon select { height: 36px; }
+  .canvas { padding: 0; }
+  .page { min-height: 100% !important; padding: 16px 14px 120px !important; box-shadow: none; }
+  .page .ProseMirror table { table-layout: auto; }
+  .status span:last-child { display: none; }
+}

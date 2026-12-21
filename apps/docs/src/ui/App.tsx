@@ -194,7 +194,8 @@ export function App() {
   const css = useMemo(() => stylesToCss(current.docx.styles, ".page .ProseMirror"), [current.docx]);
   const pg = current.docx.page;
   const pageStyle = {
-    width: `${pg.widthTw / 15}px`,
+    width: "100%",
+    maxWidth: `${pg.widthTw / 15}px`,
     minHeight: `${pg.heightTw / 15}px`,
     padding: `${pg.marginTw.top / 15}px ${pg.marginTw.right / 15}px ${pg.marginTw.bottom / 15}px ${pg.marginTw.left / 15}px`,
   };

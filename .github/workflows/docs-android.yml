@@ -1,0 +1,66 @@
+name: Docs (Android APK)
+
+on:
+  push:
+    branches: [main]
+    paths: ["apps/docs/**", "packages/ooxml/**", "pnpm-lock.yaml", ".github/workflows/docs-android.yml"]
+    tags: ["docs-v*"]
+  pull_request:
+    paths: ["apps/docs/**", "packages/ooxml/**", "pnpm-lock.yaml", ".github/workflows/docs-android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}" "build-tools;34.0.0" "platforms;android-34"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-linux-android }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "apps/docs/src-tauri -> target" }
+      - run: pnpm install --frozen-lockfile
+      - name: Generate Android project
+        working-directory: apps/docs
+        run: pnpm tauri android init --ci
+      - name: Build APK (arm64)
+        working-directory: apps/docs
+        run: pnpm tauri android build --apk --target aarch64 --ci
+      - name: Sign APK
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          KS=android-signing/office-suite.jks
+          PW="${KS_PW:-bhglEFIHkwxdxoUTkb2HIDjP}"
+          if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > /tmp/ks.jks; KS=/tmp/ks.jks; fi
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          APK=$(find apps/docs/src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
+          echo "Unsigned APK: $APK"
+          "$BT/zipalign" -f -p 4 "$APK" /tmp/aligned.apk
+          mkdir -p out
+          "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$PW" --ks-key-alias office-suite --out out/Docs.apk /tmp/aligned.apk
+          "$BT/apksigner" verify out/Docs.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Docs-Android
+          path: out/Docs.apk
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/docs-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/Docs.apk
