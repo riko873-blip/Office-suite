@@ -1,0 +1,51 @@
+/* Shared look for all Office Suite apps. Each app sets --accent. */
+:root {
+  --accent: #b7472a;
+  --accent-fg: #ffffff;
+  --bg: #f3f3f3;
+  --panel: #ffffff;
+  --border: #d4d4d4;
+  --text: #252525;
+  --muted: #666;
+  --hover: #e6e6e6;
+  --pressed: #d0d0d0;
+  --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; }
+body { font-family: var(--font); font-size: 13px; color: var(--text); background: var(--bg); }
+
+.os-shell { display: flex; flex-direction: column; height: 100%; }
+.os-titlebar { display: flex; align-items: center; gap: 12px; background: var(--accent); color: var(--accent-fg); padding: 4px 12px; height: 32px; }
+.os-titlebar .os-app-name { font-weight: 600; }
+.os-titlebar .os-doc-name { opacity: 0.9; }
+.os-titlebar .os-dirty::after { content: " •"; }
+.os-body { flex: 1; display: flex; min-height: 0; }
+.os-statusbar { height: 24px; display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+
+.os-ribbon { background: var(--panel); border-bottom: 1px solid var(--border); }
+.os-ribbon-tabs { display: flex; gap: 2px; padding: 0 8px; background: var(--accent); }
+.os-ribbon-tab { border: 0; background: transparent; color: var(--accent-fg); padding: 6px 14px; cursor: pointer; font: inherit; }
+.os-ribbon-tab:hover { background: rgba(255,255,255,0.15); }
+.os-ribbon-tab.active { background: var(--panel); color: var(--text); border-radius: 4px 4px 0 0; }
+.os-ribbon-tab.file { font-weight: 600; }
+.os-ribbon-body { display: flex; align-items: stretch; gap: 0; padding: 4px 8px; min-height: 84px; }
+.os-ribbon-group { display: flex; flex-direction: column; padding: 0 8px; border-right: 1px solid var(--border); }
+.os-ribbon-group-items { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 360px; }
+.os-ribbon-group-label { text-align: center; color: var(--muted); font-size: 11px; padding-top: 2px; }
+.os-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid transparent; background: transparent; padding: 3px 6px; border-radius: 3px; cursor: pointer; font: inherit; color: inherit; min-height: 26px; }
+.os-btn:hover:not(:disabled) { background: var(--hover); border-color: var(--border); }
+.os-btn:active:not(:disabled), .os-btn.pressed { background: var(--pressed); }
+.os-btn:disabled { opacity: 0.4; cursor: default; }
+.os-btn.large { flex-direction: column; min-width: 52px; height: 66px; }
+.os-btn .os-icon { font-size: 16px; line-height: 1; }
+.os-btn.large .os-icon { font-size: 24px; }
+.os-select, .os-input { font: inherit; padding: 2px 4px; border: 1px solid var(--border); border-radius: 2px; background: #fff; height: 24px; }
+
+.os-dialog-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.os-dialog { background: var(--panel); min-width: 320px; max-width: 80vw; border-radius: 6px; box-shadow: 0 8px 32px rgba(0,0,0,0.3); display: flex; flex-direction: column; }
+.os-dialog-title { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid var(--border); }
+.os-dialog-content { padding: 16px; }
+.os-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.os-dialog-actions .os-btn { border-color: var(--border); min-width: 72px; }
+.os-dialog-actions .os-btn.primary { background: var(--accent); color: var(--accent-fg); }
