@@ -37,3 +37,22 @@
 .sl-menu button:hover { background: var(--hover); }
 .sl-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 .sl-error { background: #fde7e9; color: #a4262c; padding: 6px 12px; border-bottom: 1px solid #f1bbbc; }
+[data-shape-key], .sl-handle { touch-action: none; }
+.sl-handle { width: 11px; height: 11px; margin: -6px 0 0 -6px; }
+
+/* Phone / narrow screens: ribbon scrolls sideways, thumbnails become a strip under the slide. */
+@media (max-width: 760px) {
+  .os-ribbon-body { overflow-x: auto; min-height: 0; flex-wrap: nowrap; }
+  .os-ribbon-group { flex-shrink: 0; }
+  .os-ribbon-group-items { flex-wrap: nowrap; max-width: none; }
+  .os-ribbon-group-label { display: none; }
+  .os-ribbon-tabs { overflow-x: auto; }
+  .sl-main { flex-direction: column-reverse; }
+  .sl-thumbs { width: auto; height: 92px; display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; border-right: 0; border-top: 1px solid var(--border); padding: 6px; }
+  .sl-thumb { margin-bottom: 0; flex-shrink: 0; }
+  .sl-thumb-frame { transform: scale(0.5); transform-origin: top left; width: 80px; height: 45px; overflow: visible; }
+  .sl-notes { height: 48px; font-size: 12px; }
+  .sl-canvas-inner { padding: 4px; }
+  .os-handle-touch { width: 16px; height: 16px; }
+  .sl-handle { width: 16px; height: 16px; margin: -8px 0 0 -8px; }
+}

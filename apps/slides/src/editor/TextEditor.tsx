@@ -47,7 +47,7 @@ export function TextEditor({ text, scale, handleRef, onDone, selectAll }: Props)
   }, [handleRef, text, scale]);
 
   return (
-    <div style={{ ...bodyBoxStyle(text, scale), cursor: "text" }} onMouseDown={(e) => e.stopPropagation()}>
+    <div style={{ ...bodyBoxStyle(text, scale), cursor: "text" }} onPointerDown={(e) => e.stopPropagation()}>
       <div
         ref={ref}
         contentEditable

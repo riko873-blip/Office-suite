@@ -44,13 +44,13 @@ export function Canvas({ scene, images, zoom, selected, editingKey, renderText, 
   const sel = selected ? shapes.get(selected) : undefined;
   const selBox = sel ? override?.[sel.key] ?? sel : undefined;
 
-  const startDrag = (e: React.MouseEvent, shape: SceneShape, handle?: Handle) => {
+  const startDrag = (e: React.PointerEvent, shape: SceneShape, handle?: Handle) => {
     const start = { x: e.clientX, y: e.clientY };
     const orig = { x: shape.x, y: shape.y, w: shape.w, h: shape.h };
     const aspect = orig.h ? orig.w / orig.h : 1;
     let moved = false;
     let last: Box = orig;
-    const move = (ev: MouseEvent) => {
+    const move = (ev: PointerEvent) => {
       const dx = (ev.clientX - start.x) / scale, dy = (ev.clientY - start.y) / scale;
       if (!moved && Math.abs(ev.clientX - start.x) + Math.abs(ev.clientY - start.y) < 3) return;
       moved = true;
@@ -76,16 +76,18 @@ export function Canvas({ scene, images, zoom, selected, editingKey, renderText, 
       setOverride({ [shape.key]: b });
     };
     const up = () => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
       setOverride(undefined);
       if (moved) onBoxChange(shape.key, last);
     };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
 
-  const onMouseDown = (e: React.MouseEvent) => {
+  const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     const target = (e.target as HTMLElement).closest("[data-shape-key]") as HTMLElement | null;
     const key = target?.dataset.shapeKey ?? null;
@@ -106,7 +108,7 @@ export function Canvas({ scene, images, zoom, selected, editingKey, renderText, 
   };
 
   return (
-    <div ref={wrap} className="sl-canvas" onMouseDown={onMouseDown} onDoubleClick={onDoubleClick}>
+    <div ref={wrap} className="sl-canvas" onPointerDown={onPointerDown} onDoubleClick={onDoubleClick}>
       <div className="sl-canvas-inner" style={{ minWidth: scene.width * scale + 48, minHeight: scene.height * scale + 48 }}>
         <SlideView
           scene={scene}
@@ -127,7 +129,7 @@ export function Canvas({ scene, images, zoom, selected, editingKey, renderText, 
                   <div
                     key={h}
                     className={`sl-handle sl-handle-${h}`}
-                    onMouseDown={(e) => {
+                    onPointerDown={(e) => {
                       e.stopPropagation();
                       e.preventDefault();
                       startDrag(e, sel, h);

@@ -11,4 +11,4 @@ Erik's local PowerPoint replacement (Tauri 2 + React + TypeScript).
 Develop: `pnpm install`, then `pnpm --filter @office/slides dev` (browser) or `pnpm --filter @office/slides tauri dev` (desktop).
 Test: `pnpm --filter @office/slides test`. Windows installer: `.github/workflows/slides-windows.yml`.
 
-In dev mode, `http://localhost:1421/?open=/test/fixtures/sample.pptx&slide=3` opens a sample deck directly.
+In dev mode, `http://localhost:1422/?open=/test/fixtures/sample.pptx&slide=3` opens a sample deck directly.

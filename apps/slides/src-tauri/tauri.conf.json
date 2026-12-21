@@ -5,7 +5,7 @@
   "identifier": "com.riko873.officesuite.slides",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:1421",
+    "devUrl": "http://localhost:1422",
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build"
   },
