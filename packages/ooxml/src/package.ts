@@ -51,6 +51,13 @@ export class OpcPackage {
     return pkg;
   }
 
+  /** Independent copy (part bytes are shared; they're never mutated in place). */
+  clone(): OpcPackage {
+    const c = new OpcPackage();
+    for (const [k, v] of this.parts) c.parts.set(k, v);
+    return c;
+  }
+
   list(): string[] {
     return [...this.parts.keys()];
   }
@@ -142,7 +149,8 @@ export class OpcPackage {
 
   /** Path of the main part (word/document.xml, xl/workbook.xml, ppt/presentation.xml). */
   mainPartPath(): string {
-    const rel = this.getRels("").find((r) => r.type === REL.officeDocument);
+    // Strict Open XML uses a purl.oclc.org namespace for the same relationship.
+    const rel = this.getRels("").find((r) => r.type === REL.officeDocument || r.type.endsWith("/relationships/officeDocument"));
     if (!rel) throw new Error("Package has no main document relationship");
     return normalizePath(rel.target);
   }

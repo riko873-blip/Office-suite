@@ -1,0 +1,267 @@
+import { REL, escapeAttr, escapeText, type OpcPackage } from "@office/ooxml";
+import type { Mark, Node as PMNode } from "prosemirror-model";
+import type { DocxDocument } from "./import";
+import { allocateNewLists, NEW_BULLET, NEW_DECIMAL } from "./numbering";
+import type { PropList } from "./schema";
+
+// Child order required by the WordprocessingML schema. Word refuses files
+// whose property children are out of order, so everything we write is sorted.
+const PPR_ORDER = [
+  "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
+  "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap",
+  "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd",
+  "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc",
+  "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr",
+  "sectPr", "pPrChange",
+];
+const RPR_ORDER = [
+  "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline",
+  "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing",
+  "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText",
+  "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath", "rPrChange",
+];
+const TCPR_ORDER = [
+  "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar",
+  "textDirection", "tcFitText", "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge",
+  "tcPrChange",
+];
+
+function sortProps(items: PropList, order: string[]): string {
+  const rank = (n: string) => {
+    const i = order.indexOf(n);
+    return i < 0 ? order.length - 1 : i; // unknown: just before the *Change element
+  };
+  return items
+    .map((it, i) => ({ it, i }))
+    .sort((a, b) => rank(a.it[0]) - rank(b.it[0]) || a.i - b.i)
+    .map((x) => x.it[1])
+    .join("");
+}
+
+/** Remove characters XML 1.0 can't contain. */
+function clean(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "");
+}
+
+interface ExportCtx {
+  d: DocxDocument;
+  pkg: OpcPackage;
+  listIds: Record<string, string>;
+  textWidthTw: number;
+}
+
+/**
+ * Writes `doc` into a copy of the document's original package. The original
+ * stays untouched, so saving repeatedly always starts from the file as opened.
+ */
+export function exportDocx(d: DocxDocument, doc: PMNode): Uint8Array {
+  const pkg = d.pkg.clone();
+  const { mainPath } = d;
+
+  // Lists started in the editor need real numbering definitions.
+  const need = { bullet: false, decimal: false };
+  doc.descendants((n) => {
+    if (n.type.name === "paragraph") {
+      if (n.attrs.numId === NEW_BULLET) need.bullet = true;
+      if (n.attrs.numId === NEW_DECIMAL) need.decimal = true;
+    }
+  });
+  const listIds = allocateNewLists(pkg, mainPath, need);
+  const ctx: ExportCtx = {
+    d,
+    pkg,
+    listIds,
+    textWidthTw: d.page.widthTw - d.page.marginTw.left - d.page.marginTw.right,
+  };
+
+  let body = "";
+  doc.forEach((block) => (body += writeBlock(ctx, block)));
+  if (doc.lastChild?.type.name === "table") body += "<w:p/>";
+  if (d.sectPr) body += d.sectPr;
+
+  const text = pkg.getText(mainPath)!;
+  const open = text.match(/<w:body\b[^>]*>/);
+  const close = text.lastIndexOf("</w:body>");
+  let out: string;
+  if (open && open.index !== undefined && close > open.index) {
+    const start = open.index + open[0].length;
+    out = text.slice(0, start) + body + text.slice(close);
+  } else {
+    // <w:body/> or missing: insert a body before </w:document>.
+    out = text.replace(/<w:body\s*\/>/, "").replace(/<\/w:document>\s*$/, `<w:body>${body}</w:body></w:document>`);
+  }
+  pkg.setText(mainPath, out);
+  return pkg.save();
+}
+
+function writeBlock(ctx: ExportCtx, node: PMNode): string {
+  switch (node.type.name) {
+    case "paragraph":
+      return writeParagraph(ctx, node);
+    case "table":
+      return writeTable(ctx, node);
+    case "opaque_block":
+      return node.attrs.xml;
+    default:
+      return "";
+  }
+}
+
+function writeParagraph(ctx: ExportCtx, p: PMNode): string {
+  const a = p.attrs;
+  const props: PropList = [...(a.pPr as PropList)];
+  if (a.styleId) props.push(["pStyle", `<w:pStyle w:val="${escapeAttr(a.styleId)}"/>`]);
+  if (a.numId) {
+    const numId = ctx.listIds[a.numId] ?? a.numId;
+    props.push(["numPr", `<w:numPr><w:ilvl w:val="${a.ilvl ?? 0}"/><w:numId w:val="${escapeAttr(numId)}"/></w:numPr>`]);
+  }
+  if (a.align) props.push(["jc", `<w:jc w:val="${escapeAttr(a.align)}"/>`]);
+  const pPr = props.length ? `<w:pPr>${sortProps(props, PPR_ORDER)}</w:pPr>` : "";
+  return `<w:p${a.pAttrs ?? ""}>${pPr}${writeInlines(ctx, p)}</w:p>`;
+}
+
+function linkOf(marks: readonly Mark[]): Mark | undefined {
+  return marks.find((m) => m.type.name === "link");
+}
+
+function writeInlines(ctx: ExportCtx, parent: PMNode): string {
+  let out = "";
+  let currentLink: Mark | undefined;
+  let linkBuf = "";
+  // Pending run, merged while consecutive pieces share the same rPr.
+  let runPr: string | null = null;
+  let runBody = "";
+
+  const flushRun = () => {
+    if (runPr !== null) linkBuf += `<w:r>${runPr}${runBody}</w:r>`;
+    runPr = null;
+    runBody = "";
+  };
+  const flushLink = () => {
+    flushRun();
+    if (currentLink) out += `<w:hyperlink${hyperlinkAttrs(ctx, currentLink)}>${linkBuf}</w:hyperlink>`;
+    else out += linkBuf;
+    linkBuf = "";
+  };
+  const addToRun = (rPr: string, content: string) => {
+    if (runPr !== rPr) flushRun();
+    runPr = rPr;
+    runBody += content;
+  };
+
+  parent.forEach((node) => {
+    const link = linkOf(node.marks);
+    if (!(link === currentLink || (link && currentLink && link.eq(currentLink)))) {
+      flushLink();
+      currentLink = link;
+    }
+    switch (node.type.name) {
+      case "text":
+        addToRun(writeRPr(node.marks), textContent(node.text ?? ""));
+        break;
+      case "tab":
+        addToRun(writeRPr(node.marks), "<w:tab/>");
+        break;
+      case "hard_break":
+        addToRun(writeRPr(node.marks), node.attrs.type === "page" ? '<w:br w:type="page"/>' : "<w:br/>");
+        break;
+      case "image":
+        addToRun(writeRPr(node.marks), node.attrs.xml);
+        break;
+      case "opaque_inline":
+        flushRun();
+        linkBuf += node.attrs.xml;
+        break;
+    }
+  });
+  flushLink();
+  return out;
+}
+
+function hyperlinkAttrs(ctx: ExportCtx, link: Mark): string {
+  if (link.attrs.hAttrs) return link.attrs.hAttrs;
+  if (link.attrs.anchor) return ` w:anchor="${escapeAttr(link.attrs.anchor)}"`;
+  if (link.attrs.href) {
+    const id = ctx.pkg.addRel(ctx.d.mainPath, REL.hyperlink, link.attrs.href, true);
+    return ` r:id="${id}"`;
+  }
+  return "";
+}
+
+/** Text to run content: splits out tabs, breaks and special hyphens. */
+function textContent(text: string): string {
+  let out = "";
+  for (const part of clean(text).split(/([\t\n\u2011\u00ad])/)) {
+    if (part === "") continue;
+    if (part === "\t") out += "<w:tab/>";
+    else if (part === "\n") out += "<w:br/>";
+    else if (part === "\u2011") out += "<w:noBreakHyphen/>";
+    else if (part === "\u00ad") out += "<w:softHyphen/>";
+    else out += `<w:t${/^\s|\s$/.test(part) ? ' xml:space="preserve"' : ""}>${escapeText(part)}</w:t>`;
+  }
+  return out;
+}
+
+function writeRPr(marks: readonly Mark[]): string {
+  const managed: PropList = [];
+  let extra: PropList = [];
+  for (const m of marks) {
+    const a = m.attrs;
+    switch (m.type.name) {
+      case "bold": managed.push(["b", "<w:b/>"]); break;
+      case "italic": managed.push(["i", "<w:i/>"]); break;
+      case "strike": managed.push(["strike", "<w:strike/>"]); break;
+      case "underline":
+        managed.push(["u", a.xml && a.xml.includes(`w:val="${a.val}"`) ? a.xml : `<w:u w:val="${escapeAttr(a.val)}"/>`]);
+        break;
+      case "fontSize": managed.push(["sz", `<w:sz w:val="${Math.round(a.hp)}"/>`]); break;
+      case "fontFamily": {
+        const n = escapeAttr(a.name);
+        managed.push(["rFonts", a.xml && a.xml.includes(`w:ascii="${n}"`) ? a.xml : `<w:rFonts w:ascii="${n}" w:hAnsi="${n}" w:cs="${n}"/>`]);
+        break;
+      }
+      case "color":
+        managed.push(["color", a.xml && a.xml.includes(`w:val="${a.val}"`) ? a.xml : `<w:color w:val="${escapeAttr(a.val)}"/>`]);
+        break;
+      case "highlight": managed.push(["highlight", `<w:highlight w:val="${escapeAttr(a.val)}"/>`]); break;
+      case "vertAlign": managed.push(["vertAlign", `<w:vertAlign w:val="${escapeAttr(a.val)}"/>`]); break;
+      case "rPrExtra": extra = a.items as PropList; break;
+    }
+  }
+  const names = new Set(managed.map(([n]) => n));
+  // A font set in the editor replaces theme-font attributes kept in extra.
+  const all = [...extra.filter(([n]) => !names.has(n)), ...managed];
+  return all.length ? `<w:rPr>${sortProps(all, RPR_ORDER)}</w:rPr>` : "";
+}
+
+const DEFAULT_TBLPR =
+  '<w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>' +
+  ["top", "left", "bottom", "right", "insideH", "insideV"].map((s) => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`).join("") +
+  '</w:tblBorders><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr>';
+
+function writeTable(ctx: ExportCtx, t: PMNode): string {
+  let cols = 0;
+  t.firstChild?.forEach((c) => (cols += c.attrs.colspan ?? 1));
+  let grid = t.attrs.tblGrid as string | null;
+  const gridCols = grid ? (grid.match(/<w:gridCol\b/g) ?? []).length : -1;
+  if (!grid || gridCols !== cols) {
+    const w = Math.floor(ctx.textWidthTw / Math.max(cols, 1));
+    grid = `<w:tblGrid>${`<w:gridCol w:w="${w}"/>`.repeat(cols)}</w:tblGrid>`;
+  }
+  let rows = "";
+  t.forEach((row) => {
+    let cells = "";
+    row.forEach((cell) => {
+      const props: PropList = [...((cell.attrs.tcPr as PropList) ?? [])];
+      if ((cell.attrs.colspan ?? 1) > 1) props.push(["gridSpan", `<w:gridSpan w:val="${cell.attrs.colspan}"/>`]);
+      const tcPr = props.length ? `<w:tcPr>${sortProps(props, TCPR_ORDER)}</w:tcPr>` : "";
+      let content = "";
+      cell.forEach((b) => (content += writeBlock(ctx, b)));
+      if (cell.lastChild?.type.name !== "paragraph") content += "<w:p/>";
+      cells += `<w:tc>${tcPr}${content}</w:tc>`;
+    });
+    rows += `<w:tr>${row.attrs.trPr ?? ""}${cells}${(row.attrs.extra as string[]).join("")}</w:tr>`;
+  });
+  return `<w:tbl>${t.attrs.tblPr ?? DEFAULT_TBLPR}${grid}${rows}${(t.attrs.extra as string[]).join("")}</w:tbl>`;
+}

@@ -1,0 +1,408 @@
+import { NS, OpcPackage, childElements, parseXml, serializeXml } from "@office/ooxml";
+import type { Node as PMNode, Mark } from "prosemirror-model";
+import { schema, type PropList } from "./schema";
+import { readNumbering, type NumberingInfo } from "./numbering";
+import { readStyles, type StyleInfo } from "./styles";
+
+export interface PageSetup {
+  widthTw: number;
+  heightTw: number;
+  marginTw: { top: number; right: number; bottom: number; left: number };
+}
+
+export interface DocxDocument {
+  pkg: OpcPackage;
+  mainPath: string;
+  doc: PMNode;
+  /** Final body-level <w:sectPr>, serialized. */
+  sectPr: string | null;
+  styles: StyleInfo;
+  numbering: NumberingInfo;
+  page: PageSetup;
+  hasMacros: boolean;
+}
+
+export interface ImportOptions {
+  /** Turn image bytes into something an <img src> can show (blob: URL in the app). */
+  imageUrl?: (path: string, bytes: Uint8Array) => string;
+}
+
+const W = NS.w;
+
+/** Serializes elements and drops namespace declarations the root already has. */
+class RawWriter {
+  private decls: RegExp[] = [];
+  constructor(rootStartTag: string) {
+    for (const m of rootStartTag.matchAll(/\sxmlns(:[\w.-]+)?="([^"]*)"/g)) {
+      const esc = m[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      this.decls.push(new RegExp(esc, "g"));
+    }
+  }
+  raw(el: Element): string {
+    let s = serializeXml(el);
+    for (const re of this.decls) s = s.replace(re, "");
+    return s;
+  }
+}
+
+const isW = (el: Element, local: string) => el.namespaceURI === W && el.localName === local;
+const wAttr = (el: Element, local: string) => el.getAttributeNS(W, local) ?? el.getAttribute(`w:${local}`);
+
+/** Treat "0", "false", "off" as false for on/off properties. */
+function onOff(el: Element): boolean {
+  const v = wAttr(el, "val");
+  return v === null || v === "" || !["0", "false", "off"].includes(v);
+}
+
+export function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): DocxDocument {
+  const pkg = OpcPackage.load(bytes);
+  const mainPath = pkg.mainPartPath();
+  const text = pkg.getText(mainPath);
+  if (!text) throw new Error("Document part is missing");
+  const xml = parseXml(text);
+  const root = xml.documentElement;
+  if (root.namespaceURI !== W || root.prefix !== "w") {
+    throw new Error("This document uses Strict Open XML, which isn't supported yet. Save it as a normal Word Document (.docx) and try again.");
+  }
+  const rootTag = text.match(/<[\w:]*document\b[^>]*>/)?.[0] ?? "";
+  const rw = new RawWriter(rootTag);
+  const body = childElements(root).find((e) => isW(e, "body"));
+  if (!body) throw new Error("Document has no body");
+
+  const imageUrl = opts.imageUrl ?? ((p: string) => p);
+  const ctx: Ctx = { pkg, mainPath, rw, imageUrl };
+
+  let sectPr: string | null = null;
+  const blocks: PMNode[] = [];
+  for (const el of childElements(body)) {
+    if (isW(el, "sectPr")) sectPr = rw.raw(el);
+    else blocks.push(...readBlock(ctx, el));
+  }
+  if (blocks.length === 0) blocks.push(schema.nodes.paragraph.create());
+
+  const doc = schema.nodes.doc.create(null, blocks);
+  doc.check();
+
+  return {
+    pkg,
+    mainPath,
+    doc,
+    sectPr,
+    styles: readStyles(pkg, mainPath),
+    numbering: readNumbering(pkg, mainPath),
+    page: readPage(sectPr),
+    hasMacros: pkg.list().some((p) => /vbaProject\.bin$/i.test(p)),
+  };
+}
+
+interface Ctx {
+  pkg: OpcPackage;
+  mainPath: string;
+  rw: RawWriter;
+  imageUrl: (path: string, bytes: Uint8Array) => string;
+}
+
+function readBlock(ctx: Ctx, el: Element): PMNode[] {
+  if (isW(el, "p")) return [readParagraph(ctx, el)];
+  if (isW(el, "tbl")) return [readTable(ctx, el)];
+  return [schema.nodes.opaque_block.create({ xml: ctx.rw.raw(el), label: labelFor(el) })];
+}
+
+function labelFor(el: Element): string {
+  const text = textOf(el).trim();
+  if (text) return text.length > 200 ? text.slice(0, 200) + "…" : text;
+  return `[${el.localName}]`;
+}
+
+/** Visible text of an element (w:t, w:delText, tabs as spaces). */
+function textOf(el: Element): string {
+  let out = "";
+  const walk = (n: Element) => {
+    for (const c of childElements(n)) {
+      if (isW(c, "t") || isW(c, "delText")) out += c.textContent ?? "";
+      else if (isW(c, "tab")) out += "\t";
+      else if (isW(c, "instrText") || isW(c, "delInstrText")) continue;
+      else walk(c);
+    }
+  };
+  walk(el);
+  return out;
+}
+
+function propList(ctx: Ctx, pr: Element | undefined, skip: Set<string>): PropList {
+  if (!pr) return [];
+  return childElements(pr)
+    .filter((c) => !(c.namespaceURI === W && skip.has(c.localName)))
+    .map((c) => [c.localName, ctx.rw.raw(c)] as [string, string]);
+}
+
+function rawAttrs(el: Element): string {
+  let s = "";
+  for (let i = 0; i < el.attributes.length; i++) {
+    const a = el.attributes[i];
+    if (a.name.startsWith("xmlns")) continue;
+    s += ` ${a.name}="${a.value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`;
+  }
+  return s;
+}
+
+const MANAGED_PPR = new Set(["pStyle", "jc", "numPr"]);
+
+function readParagraph(ctx: Ctx, p: Element): PMNode {
+  const pPr = childElements(p).find((e) => isW(e, "pPr"));
+  const attrs: Record<string, unknown> = { pAttrs: rawAttrs(p) };
+  if (pPr) {
+    for (const c of childElements(pPr)) {
+      if (isW(c, "pStyle")) attrs.styleId = wAttr(c, "val");
+      else if (isW(c, "jc")) attrs.align = wAttr(c, "val");
+      else if (isW(c, "numPr")) {
+        const numId = childElements(c).find((e) => isW(e, "numId"));
+        const ilvl = childElements(c).find((e) => isW(e, "ilvl"));
+        if (numId) attrs.numId = wAttr(numId, "val");
+        if (ilvl) attrs.ilvl = Number(wAttr(ilvl, "val") ?? 0);
+      }
+    }
+    attrs.pPr = propList(ctx, pPr, MANAGED_PPR);
+  }
+  const content: PMNode[] = [];
+  for (const c of childElements(p)) {
+    if (isW(c, "pPr")) continue;
+    content.push(...readInline(ctx, c, []));
+  }
+  return schema.nodes.paragraph.create(attrs, content);
+}
+
+function readInline(ctx: Ctx, el: Element, outer: readonly Mark[]): PMNode[] {
+  if (isW(el, "r")) return readRun(ctx, el, outer);
+  if (isW(el, "hyperlink")) {
+    const rId = el.getAttributeNS(NS.r, "id");
+    const anchor = wAttr(el, "anchor");
+    let href: string | null = null;
+    if (rId) href = ctx.pkg.getRels(ctx.mainPath).find((r) => r.id === rId)?.target ?? null;
+    const link = schema.marks.link.create({ href, rId, anchor, hAttrs: rawAttrs(el) });
+    const marks = link.addToSet(outer);
+    return childElements(el).flatMap((c) => readInline(ctx, c, marks));
+  }
+  if (isW(el, "proofErr") || isW(el, "lastRenderedPageBreak")) return []; // spell-check/layout hints Word regenerates
+  if (isW(el, "smartTag") || isW(el, "customXml")) {
+    // Wrappers: keep the text editable, drop the wrapper (Word does the same when editing).
+    return childElements(el).flatMap((c) => (isW(c, "smartTagPr") || isW(c, "customXmlPr") ? [] : readInline(ctx, c, outer)));
+  }
+  const kind = el.localName;
+  const text = textOf(el);
+  return [schema.nodes.opaque_inline.create({ xml: ctx.rw.raw(el), text, kind }, null, linkOnly(outer))];
+}
+
+const MANAGED_RPR = new Set(["b", "i", "u", "strike", "sz", "rFonts", "color", "highlight", "vertAlign"]);
+
+function readRunMarks(ctx: Ctx, rPr: Element | undefined, outer: readonly Mark[]): readonly Mark[] {
+  let marks = outer;
+  if (!rPr) return marks;
+  const m = schema.marks;
+  const extra: PropList = [];
+  for (const c of childElements(rPr)) {
+    const name = c.localName;
+    if (c.namespaceURI !== W || !MANAGED_RPR.has(name)) {
+      extra.push([name, ctx.rw.raw(c)]);
+      continue;
+    }
+    switch (name) {
+      case "b":
+        if (onOff(c)) marks = m.bold.create().addToSet(marks);
+        else extra.push([name, ctx.rw.raw(c)]);
+        break;
+      case "i":
+        if (onOff(c)) marks = m.italic.create().addToSet(marks);
+        else extra.push([name, ctx.rw.raw(c)]);
+        break;
+      case "strike":
+        if (onOff(c)) marks = m.strike.create().addToSet(marks);
+        else extra.push([name, ctx.rw.raw(c)]);
+        break;
+      case "u": {
+        const val = wAttr(c, "val") ?? "single";
+        if (val === "none") extra.push([name, ctx.rw.raw(c)]);
+        else marks = m.underline.create({ val, xml: ctx.rw.raw(c) }).addToSet(marks);
+        break;
+      }
+      case "sz": {
+        const hp = Number(wAttr(c, "val"));
+        if (hp > 0) marks = m.fontSize.create({ hp }).addToSet(marks);
+        break;
+      }
+      case "rFonts": {
+        const nameAttr = wAttr(c, "ascii") ?? wAttr(c, "hAnsi");
+        if (nameAttr) marks = m.fontFamily.create({ name: nameAttr, xml: ctx.rw.raw(c) }).addToSet(marks);
+        else extra.push([name, ctx.rw.raw(c)]); // theme fonts only
+        break;
+      }
+      case "color": {
+        const val = wAttr(c, "val") ?? "auto";
+        marks = m.color.create({ val, xml: ctx.rw.raw(c) }).addToSet(marks);
+        break;
+      }
+      case "highlight": {
+        const val = wAttr(c, "val") ?? "none";
+        if (val !== "none") marks = m.highlight.create({ val }).addToSet(marks);
+        else extra.push([name, ctx.rw.raw(c)]);
+        break;
+      }
+      case "vertAlign": {
+        const val = wAttr(c, "val") ?? "baseline";
+        if (val === "superscript" || val === "subscript") marks = m.vertAlign.create({ val }).addToSet(marks);
+        else extra.push([name, ctx.rw.raw(c)]);
+        break;
+      }
+    }
+  }
+  // sz and szCs: szCs is kept in extra so complex-script sizing round-trips.
+  if (extra.length) marks = m.rPrExtra.create({ items: extra }).addToSet(marks);
+  return marks;
+}
+
+function readRun(ctx: Ctx, r: Element, outer: readonly Mark[]): PMNode[] {
+  const kids = childElements(r);
+  const rPr = kids.find((e) => isW(e, "rPr"));
+  const marks = readRunMarks(ctx, rPr, outer);
+  const out: PMNode[] = [];
+  for (const c of kids) {
+    if (c === rPr) continue;
+    if (isW(c, "t")) {
+      const t = c.textContent ?? "";
+      if (t) out.push(schema.text(t, marks));
+    } else if (isW(c, "tab")) {
+      out.push(schema.nodes.tab.create(null, null, marks));
+    } else if (isW(c, "br") || isW(c, "cr")) {
+      const type = wAttr(c, "type");
+      if (type && type !== "textWrapping" && type !== "page") {
+        out.push(opaqueRunChild(ctx, rPr, c, marks));
+      } else {
+        out.push(schema.nodes.hard_break.create({ type: type === "page" ? "page" : null }, null, marks));
+      }
+    } else if (isW(c, "drawing")) {
+      out.push(readDrawing(ctx, c, rPr, marks));
+    } else if (isW(c, "lastRenderedPageBreak")) {
+      continue;
+    } else if (isW(c, "noBreakHyphen")) {
+      out.push(schema.text("\u2011", marks));
+    } else if (isW(c, "softHyphen")) {
+      out.push(schema.text("\u00ad", marks));
+    } else {
+      out.push(opaqueRunChild(ctx, rPr, c, marks));
+    }
+  }
+  return out;
+}
+
+/** Keep one run child verbatim, wrapped back into its run on export. */
+function opaqueRunChild(ctx: Ctx, rPr: Element | undefined, c: Element, marks: readonly Mark[]): PMNode {
+  const xml = `<w:r>${rPr ? ctx.rw.raw(rPr) : ""}${ctx.rw.raw(c)}</w:r>`;
+  let text = "";
+  if (isW(c, "sym")) {
+    const code = parseInt(wAttr(c, "char") ?? "", 16);
+    text = Number.isFinite(code) ? String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code) : "";
+  } else if (isW(c, "footnoteReference") || isW(c, "endnoteReference")) {
+    text = "*";
+  } else if (!isW(c, "instrText") && !isW(c, "fldChar")) {
+    text = textOf(c);
+  }
+  // Formatting travels inside xml; only a surrounding hyperlink is kept as a mark.
+  return schema.nodes.opaque_inline.create({ xml, text, kind: c.localName }, null, linkOnly(marks));
+}
+
+const EMU_PER_PX = 9525;
+
+function linkOnly(marks: readonly Mark[]): readonly Mark[] {
+  return marks.filter((m) => m.type === schema.marks.link);
+}
+
+function readDrawing(ctx: Ctx, drawing: Element, rPr: Element | undefined, marks: readonly Mark[]): PMNode {
+  const xml = ctx.rw.raw(drawing);
+  let src = "";
+  let width: number | null = null;
+  let height: number | null = null;
+  const extent = drawing.getElementsByTagNameNS(NS.wp, "extent")[0];
+  if (extent) {
+    width = Math.round(Number(extent.getAttribute("cx")) / EMU_PER_PX);
+    height = Math.round(Number(extent.getAttribute("cy")) / EMU_PER_PX);
+  }
+  const blip = drawing.getElementsByTagNameNS(NS.a, "blip")[0];
+  const embed = blip?.getAttributeNS(NS.r, "embed");
+  if (embed) {
+    const path = ctx.pkg.getRelTargetPath(ctx.mainPath, embed);
+    const bytes = path ? ctx.pkg.getBytes(path) : undefined;
+    if (path && bytes) src = ctx.imageUrl(path, bytes);
+  }
+  if (!src) {
+    // Charts, shapes, SmartArt: keep, show a placeholder.
+    const xmlRun = `<w:r>${rPr ? ctx.rw.raw(rPr) : ""}${xml}</w:r>`;
+    return schema.nodes.opaque_inline.create({ xml: xmlRun, text: "[drawing]", kind: "drawing" }, null, linkOnly(marks));
+  }
+  return schema.nodes.image.create({ xml, src, width, height }, null, marks);
+}
+
+function readTable(ctx: Ctx, tbl: Element): PMNode {
+  const kids = childElements(tbl);
+  const tblPr = kids.find((e) => isW(e, "tblPr"));
+  const tblGrid = kids.find((e) => isW(e, "tblGrid"));
+  const rows: PMNode[] = [];
+  const extra: string[] = [];
+  for (const tr of kids) {
+    if (tr === tblPr || tr === tblGrid) continue;
+    if (!isW(tr, "tr")) {
+      extra.push(ctx.rw.raw(tr));
+      continue;
+    }
+    const trKids = childElements(tr);
+    const trPr = trKids.find((e) => isW(e, "trPr"));
+    const cells: PMNode[] = [];
+    const rowExtra: string[] = [];
+    for (const tc of trKids) {
+      if (tc === trPr) continue;
+      if (!isW(tc, "tc")) {
+        rowExtra.push(ctx.rw.raw(tc));
+        continue;
+      }
+      const tcKids = childElements(tc);
+      const tcPr = tcKids.find((e) => isW(e, "tcPr"));
+      let colspan = 1;
+      const gridSpan = tcPr && childElements(tcPr).find((e) => isW(e, "gridSpan"));
+      if (gridSpan) colspan = Number(wAttr(gridSpan, "val")) || 1;
+      const content = tcKids.filter((e) => e !== tcPr).flatMap((e) => readBlock(ctx, e));
+      if (content.length === 0) content.push(schema.nodes.paragraph.create());
+      cells.push(
+        schema.nodes.table_cell.create(
+          { colspan, tcPr: propList(ctx, tcPr, new Set(["gridSpan"])) },
+          content,
+        ),
+      );
+    }
+    if (cells.length === 0) continue;
+    rows.push(schema.nodes.table_row.create({ trPr: trPr ? ctx.rw.raw(trPr) : null, extra: rowExtra }, cells));
+  }
+  if (rows.length === 0) return schema.nodes.opaque_block.create({ xml: ctx.rw.raw(tbl), label: "[empty table]" });
+  return schema.nodes.table.create(
+    { tblPr: tblPr ? ctx.rw.raw(tblPr) : null, tblGrid: tblGrid ? ctx.rw.raw(tblGrid) : null, extra },
+    rows,
+  );
+}
+
+function readPage(sectPr: string | null): PageSetup {
+  const page: PageSetup = {
+    widthTw: 12240,
+    heightTw: 15840,
+    marginTw: { top: 1440, right: 1440, bottom: 1440, left: 1440 },
+  };
+  if (!sectPr) return page;
+  const num = (re: RegExp) => {
+    const m = sectPr.match(re);
+    return m ? Number(m[1]) : undefined;
+  };
+  page.widthTw = num(/<w:pgSz\b[^>]*\bw:w="(\d+)"/) ?? page.widthTw;
+  page.heightTw = num(/<w:pgSz\b[^>]*\bw:h="(\d+)"/) ?? page.heightTw;
+  for (const side of ["top", "right", "bottom", "left"] as const) {
+    const v = num(new RegExp(`<w:pgMar\\b[^>]*\\bw:${side}="(-?\\d+)"`));
+    if (v !== undefined) page.marginTw[side] = Math.abs(v);
+  }
+  return page;
+}
