@@ -1,0 +1,97 @@
+/* Shared look for all Office Suite apps. Each app sets --accent. */
+:root {
+  --accent: #3c4a5c;
+  --accent-fg: #ffffff;
+  --bg: #f3f3f3;
+  --panel: #ffffff;
+  --border: #d4d4d4;
+  --text: #252525;
+  --muted: #666;
+  --hover: #e6e6e6;
+  --pressed: #d0d0d0;
+  --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; }
+body { font-family: var(--font); font-size: 13px; color: var(--text); background: var(--bg); }
+
+.os-shell { display: flex; flex-direction: column; height: 100%; }
+.os-titlebar { display: flex; align-items: center; gap: 12px; background: var(--accent); color: var(--accent-fg); padding: 4px 12px; height: 32px; }
+.os-titlebar .os-app-name { font-weight: 600; }
+.os-titlebar .os-doc-name { opacity: 0.9; }
+.os-titlebar .os-dirty::after { content: " •"; }
+.os-body { flex: 1; display: flex; min-height: 0; }
+.os-statusbar { height: 24px; display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+
+.os-ribbon { background: var(--panel); border-bottom: 1px solid var(--border); }
+.os-ribbon-tabs { display: flex; gap: 2px; padding: 0 8px; background: var(--accent); }
+.os-ribbon-tab { border: 0; background: transparent; color: var(--accent-fg); padding: 6px 14px; cursor: pointer; font: inherit; }
+.os-ribbon-tab:hover { background: rgba(255,255,255,0.15); }
+.os-ribbon-tab.active { background: var(--panel); color: var(--text); border-radius: 4px 4px 0 0; }
+.os-ribbon-tab.file { font-weight: 600; }
+.os-ribbon-body { display: flex; align-items: stretch; gap: 0; padding: 4px 8px; min-height: 84px; }
+.os-ribbon-group { display: flex; flex-direction: column; padding: 0 8px; border-right: 1px solid var(--border); }
+.os-ribbon-group-items { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 360px; }
+.os-ribbon-group-label { text-align: center; color: var(--muted); font-size: 11px; padding-top: 2px; }
+.os-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid transparent; background: transparent; padding: 3px 6px; border-radius: 3px; cursor: pointer; font: inherit; color: inherit; min-height: 26px; }
+.os-btn:hover:not(:disabled) { background: var(--hover); border-color: var(--border); }
+.os-btn:active:not(:disabled), .os-btn.pressed { background: var(--pressed); }
+.os-btn:disabled { opacity: 0.4; cursor: default; }
+.os-btn.large { flex-direction: column; min-width: 52px; height: 66px; }
+.os-btn .os-icon { font-size: 16px; line-height: 1; }
+.os-btn.large .os-icon { font-size: 24px; }
+.os-select, .os-input { font: inherit; padding: 2px 4px; border: 1px solid var(--border); border-radius: 2px; background: #fff; height: 24px; }
+
+.os-dialog-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.os-dialog { background: var(--panel); min-width: 320px; max-width: 80vw; border-radius: 6px; box-shadow: 0 8px 32px rgba(0,0,0,0.3); display: flex; flex-direction: column; }
+.os-dialog-title { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid var(--border); }
+.os-dialog-content { padding: 16px; }
+.os-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+.os-dialog-actions .os-btn { border-color: var(--border); min-width: 72px; }
+.os-dialog-actions .os-btn.primary { background: var(--accent); color: var(--accent-fg); }
+
+/* ---- Phone layout (Office-style: top bar, document, ribbon bottom sheet) ---- */
+.os-phone { display: flex; flex-direction: column; height: 100%; height: 100dvh; background: var(--bg); -webkit-tap-highlight-color: transparent; user-select: none; }
+.os-phone-bar { display: flex; align-items: center; gap: 0; height: 52px; padding: 0 2px; background: var(--accent); color: var(--accent-fg); flex-shrink: 0; box-sizing: content-box; padding-top: max(env(safe-area-inset-top), 28px); }
+.os-phone-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; padding-left: 2px; }
+.os-phone-app { font-size: 11px; opacity: 0.85; }
+.os-phone-doc { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.os-phone-iconbtn { min-width: 44px; height: 44px; border: 0; background: transparent; color: inherit; font-size: 21px; border-radius: 22px; padding: 0 6px; }
+.os-phone-iconbtn.small { min-width: 40px; height: 40px; font-size: 22px; color: var(--muted); }
+.os-phone-iconbtn:active, .os-phone-iconbtn.on { background: rgba(255,255,255,0.22); }
+.os-phone-iconbtn:disabled { opacity: 0.4; }
+.os-phone-ribbon-icon { font-size: 16px; font-weight: 700; letter-spacing: -1px; }
+.os-phone-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+.os-phone-toolbar { display: flex; gap: 2px; overflow-x: auto; background: var(--panel); border-top: 1px solid var(--border); padding: 4px; padding-bottom: max(env(safe-area-inset-bottom), 12px); flex-shrink: 0; scrollbar-width: none; }
+.os-phone-btn { flex-shrink: 0; min-width: 60px; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; background: transparent; border-radius: 8px; color: var(--text); font: inherit; font-size: 11px; padding: 4px 6px; }
+.os-phone-btn:active:not(:disabled), .os-phone-btn.active { background: var(--pressed); }
+.os-phone-btn:disabled { opacity: 0.35; }
+.os-phone-btn-icon { font-size: 20px; line-height: 1; }
+
+.os-phone-ribbon { flex-shrink: 0; max-height: 48vh; display: flex; flex-direction: column; background: var(--panel); border-top: 1px solid var(--border); border-radius: 14px 14px 0 0; box-shadow: 0 -4px 16px rgba(0,0,0,0.12); padding-bottom: max(env(safe-area-inset-bottom), 12px); }
+.os-phone-ribbon-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 4px 8px; border-bottom: 1px solid var(--border); }
+.os-phone-tabpick { border: 0; background: none; font: inherit; font-size: 16px; font-weight: 600; color: var(--accent); padding: 10px 8px; min-height: 44px; }
+.os-phone-caret { font-size: 12px; margin-left: 4px; }
+.os-phone-ribbon-body { overflow-y: auto; padding: 4px 0 8px; }
+.os-phone-group { padding: 2px 0 6px; border-bottom: 1px solid #eee; }
+.os-phone-group:last-child { border-bottom: 0; }
+.os-phone-group-title { font-size: 12px; color: var(--muted); padding: 8px 16px 2px; }
+.os-phone-cmd { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; border: 0; background: none; font: inherit; font-size: 15px; color: var(--text); padding: 6px 16px; text-align: left; }
+.os-phone-cmd:active:not(:disabled), .os-phone-cmd.active { background: var(--hover); }
+.os-phone-cmd:disabled { opacity: 0.4; }
+.os-phone-cmd-icon { width: 24px; text-align: center; font-size: 19px; }
+.os-phone-cmd-label { flex: 1; }
+.os-phone-cmd-detail { color: var(--muted); font-size: 14px; }
+.os-phone-iconrow { display: flex; gap: 6px; padding: 6px 12px; flex-wrap: wrap; }
+.os-phone-sq { min-width: 46px; height: 46px; border: 1px solid var(--border); background: #fff; border-radius: 8px; font: inherit; font-size: 18px; color: var(--text); padding: 0 8px; }
+.os-phone-sq.active { background: color-mix(in srgb, var(--accent) 18%, white); border-color: var(--accent); }
+.os-phone-sq:disabled { opacity: 0.4; }
+
+.os-phone-file { position: fixed; inset: 0; z-index: 1600; background: var(--panel); display: flex; flex-direction: column; }
+.os-phone-file-bar { display: flex; align-items: center; gap: 6px; background: var(--accent); color: var(--accent-fg); height: 52px; padding: 0 2px; box-sizing: content-box; padding-top: max(env(safe-area-inset-top), 28px); }
+.os-phone-file-title { font-size: 18px; font-weight: 600; }
+.os-phone-file-list { padding: 8px 0; overflow-y: auto; }
+.os-phone-file-list .os-phone-cmd { min-height: 56px; font-size: 16px; }
+.os-phone-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 2px; padding: 2px 8px; }
+.os-phone-grid .os-phone-btn { min-width: 0; }
