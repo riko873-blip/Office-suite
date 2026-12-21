@@ -8,6 +8,8 @@ export interface CanvasProps {
   scene: Scene;
   images: ImageStore;
   zoom: number | "fit";
+  /** Space around the slide when fitting, in px. */
+  margin?: number;
   selected: string | null;
   editingKey: string | null;
   renderText: (shape: SceneShape, scale: number) => ReactNode | undefined;
@@ -21,7 +23,7 @@ export interface CanvasProps {
 type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 
-export function Canvas({ scene, images, zoom, selected, editingKey, renderText, onSelect, onStartEdit, onStopEdit, onBoxChange, onScale }: CanvasProps) {
+export function Canvas({ scene, images, zoom, margin = 48, selected, editingKey, renderText, onSelect, onStartEdit, onStopEdit, onBoxChange, onScale }: CanvasProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
   const [override, setOverride] = useState<Record<string, Box> | undefined>();
@@ -34,7 +36,7 @@ export function Canvas({ scene, images, zoom, selected, editingKey, renderText, 
     return () => ro.disconnect();
   }, []);
 
-  const fit = Math.max(0.00001, Math.min((size.w - 48) / scene.width, (size.h - 48) / scene.height));
+  const fit = Math.max(0.00001, Math.min((size.w - margin) / scene.width, (size.h - margin) / scene.height));
   const scale = zoom === "fit" ? fit : (zoom * 96) / 914400;
   useEffect(() => {
     onScale?.(scale);
@@ -109,7 +111,7 @@ export function Canvas({ scene, images, zoom, selected, editingKey, renderText, 
 
   return (
     <div ref={wrap} className="sl-canvas" onPointerDown={onPointerDown} onDoubleClick={onDoubleClick}>
-      <div className="sl-canvas-inner" style={{ minWidth: scene.width * scale + 48, minHeight: scene.height * scale + 48 }}>
+      <div className="sl-canvas-inner" style={{ minWidth: scene.width * scale + margin, minHeight: scene.height * scale + margin }}>
         <SlideView
           scene={scene}
           scale={scale}

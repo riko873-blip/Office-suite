@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppShell, Ribbon, RibbonGroup, RibbonButton, Dialog, openFile, saveFile, readPath, isTauri, baseName } from "@office/ui";
+import { AppShell, Ribbon, RibbonGroup, RibbonButton, Dialog, openFile, saveFile, readPath, isTauri, baseName, useIsPhone, PhoneShell, PhoneButton } from "@office/ui";
 import { PptxDocument, relsOf } from "./model/presentation";
 import { buildScene, type Scene } from "./model/scene";
 import * as edit from "./model/edit";
@@ -27,7 +27,14 @@ interface FileState {
   name: string;
 }
 
-type Menu = { kind: "file" } | { kind: "layout"; x: number; y: number } | { kind: "thumb"; x: number; y: number; index: number } | { kind: "shapes"; x: number; y: number };
+type Menu =
+  | { kind: "file" }
+  | { kind: "layout"; x: number; y: number }
+  | { kind: "thumb"; x: number; y: number; index: number }
+  | { kind: "shapes"; x: number; y: number }
+  | { kind: "palette"; x: number; y: number; target: "font" | "fill" | "outline" };
+
+const PALETTE = ["#000000", "#FFFFFF", "#7F7F7F", "#C00000", "#FF0000", "#FFC000", "#FFFF00", "#92D050", "#00B050", "#00B0F0", "#0070C0", "#002060", "#7030A0", "#B7472A"];
 
 export function App() {
   const [doc, setDoc] = useState<PptxDocument | null>(null);
@@ -50,6 +57,7 @@ export function App() {
   const sceneCache = useRef(new Map<string, Scene>());
   const editScale = useRef(1);
   const bump = useCallback(() => setRev((r) => r + 1), []);
+  const isPhone = useIsPhone();
 
   // ---- loading / saving ---------------------------------------------------
 
@@ -565,71 +573,64 @@ export function App() {
 
   const notes = doc && curPart ? edit.notesText(doc, curPart) : "";
 
-  return (
+  const mainArea = (
     <>
-      <AppShell
-        appName="Slides"
-        docName={doc ? file.name : undefined}
-        dirty={dirty}
-        ribbon={ribbon}
-        status={doc ? <>
-          <span>Slide {curIndex + 1} of {slides.length}</span>
-          {doc.hasVbaProject && <span title="Macros are kept when you save; running them comes in a later version">Contains macros (kept, not run yet)</span>}
-          {history.current?.undoLabel && <span>Undo: {history.current.undoLabel} (Ctrl+Z)</span>}
-        </> : <span>Ready</span>}
-      >
-        <div className="sl-center" style={{ flexDirection: "column" }}>
-          {error && <div className="sl-error" onClick={() => setError(null)}>{error} (click to dismiss)</div>}
-          {!doc ? (
-            <div className="sl-welcome">
-              <div style={{ fontSize: 22, color: "var(--text)" }}>Slides</div>
-              <div style={{ display: "flex", gap: 12 }}>
-                <button className="os-btn" onClick={newPresentation}>New blank presentation</button>
-                <button className="os-btn" onClick={open}>Open a presentation…</button>
-              </div>
-              <div>Opens and saves PowerPoint .pptx and .pptm files. Everything stays on this computer.</div>
-            </div>
-          ) : (
-            <div className="sl-main">
-              <Thumbnails
-                slides={slides.map((s) => ({ part: s.part, hidden: attr(doc.slideXml(s.part), "show") === "0" }))}
-                current={curIndex}
-                sceneFor={(p) => sceneFor(p)}
-                images={images.current}
-                onSelect={goto}
-                onMove={moveSlide}
-                onContext={(index, x, y) => setMenu({ kind: "thumb", index, x, y })}
-              />
-              <div className="sl-center">
-                {scene && (
-                  <Canvas
-                    scene={scene}
-                    images={images.current}
-                    zoom={zoom}
-                    selected={selected}
-                    editingKey={editingKey}
-                    onScale={(s) => (editScale.current = s)}
-                    renderText={(s, scale) =>
-                      s.key === editingKey && s.text ? (
-                        <TextEditor key={s.key + rev} text={s.text} scale={scale} handleRef={editorHandle} onDone={stopEditing} />
-                      ) : s.key === editingKey && !s.text ? null : undefined
-                    }
-                    onSelect={setSelected}
-                    onStartEdit={startEditing}
-                    onStopEdit={stopEditing}
-                    onBoxChange={(key, box) => {
-                      const s = shapeByKey(key);
-                      if (s && doc) mutate("Move", slideParts(s.part), () => edit.setBox(doc, s, box));
-                    }}
-                  />
-                )}
-                <div className={"sl-notes" + (notes ? "" : " empty")}>{notes || "No speaker notes on this slide."}</div>
-              </div>
-            </div>
-          )}
+      {error && <div className="sl-error" onClick={() => setError(null)}>{error} (tap to dismiss)</div>}
+      {!doc ? (
+        <div className="sl-welcome">
+          <div style={{ fontSize: 22, color: "var(--text)" }}>Slides</div>
+          <div className="sl-welcome-buttons">
+            <button className="os-btn" onClick={newPresentation}>New blank presentation</button>
+            <button className="os-btn" onClick={open}>Open a presentation…</button>
+          </div>
+          <div style={{ textAlign: "center", padding: "0 16px" }}>Opens and saves PowerPoint .pptx and .pptm files. Everything stays on this device.</div>
         </div>
-      </AppShell>
+      ) : null}
+    </>
+  );
 
+  const canvas = scene && (
+    <Canvas
+      scene={scene}
+      images={images.current}
+      zoom={isPhone ? "fit" : zoom}
+      margin={isPhone ? 12 : 48}
+      selected={selected}
+      editingKey={editingKey}
+      onScale={(s) => (editScale.current = s)}
+      renderText={(s, scale) =>
+        s.key === editingKey && s.text ? (
+          <TextEditor key={s.key + rev} text={s.text} scale={scale} handleRef={editorHandle} onDone={stopEditing} />
+        ) : s.key === editingKey && !s.text ? null : undefined
+      }
+      onSelect={setSelected}
+      onStartEdit={startEditing}
+      onStopEdit={stopEditing}
+      onBoxChange={(key, box) => {
+        const s = shapeByKey(key);
+        if (s && doc) mutate("Move", slideParts(s.part), () => edit.setBox(doc, s, box));
+      }}
+    />
+  );
+
+  const thumbnails = doc && (
+    <Thumbnails
+      strip={isPhone}
+      slides={slides.map((s) => ({ part: s.part, hidden: attr(doc.slideXml(s.part), "show") === "0" }))}
+      current={curIndex}
+      sceneFor={(p) => sceneFor(p)}
+      images={images.current}
+      onSelect={goto}
+      onMove={moveSlide}
+      onContext={(index, x, y) => setMenu({ kind: "thumb", index, x: Math.min(x, window.innerWidth - 200), y: Math.min(y, window.innerHeight - 320) })}
+    />
+  );
+
+  const bottomMenu = (target?: "font" | "fill" | "outline"): Menu =>
+    target ? { kind: "palette", target, x: 8, y: window.innerHeight - 260 } : { kind: "shapes", x: 8, y: window.innerHeight - 360 };
+
+  const overlays = (
+    <>
       {menu?.kind === "file" && (
         <Popup x={0} y={32} onClose={() => setMenu(null)}>
           <button onClick={() => { setMenu(null); newPresentation(); }}>New (Ctrl+N)</button>
@@ -651,6 +652,28 @@ export function App() {
           {SHAPES.map(([prst, label, icon]) => (
             <button key={prst} onClick={() => insertShape(prst)}>{icon}  {label}</button>
           ))}
+        </Popup>
+      )}
+      {menu?.kind === "palette" && (
+        <Popup x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+          <div className="sl-palette">
+            {menu.target !== "font" && <button className="sl-palette-none" onClick={() => { setMenu(null); (menu.target === "fill" ? fill : outline)(null); }}>None</button>}
+            {PALETTE.map((c) => (
+              <button
+                key={c}
+                className="sl-palette-swatch"
+                style={{ background: c }}
+                aria-label={c}
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setMenu(null);
+                  if (menu.target === "font") setColor(c);
+                  else if (menu.target === "fill") fill(c);
+                  else outline(c);
+                }}
+              />
+            ))}
+          </div>
         </Popup>
       )}
       {menu?.kind === "thumb" && doc && (
@@ -680,6 +703,112 @@ export function App() {
         </Dialog>
       )}
       {showFrom != null && doc && <Slideshow doc={doc} images={images.current} start={showFrom} onExit={(last) => { setShowFrom(null); setCurrent(last); }} />}
+    </>
+  );
+
+  if (isPhone) {
+    const editing = !!editingKey && !!sel;
+    const toolbar = !doc ? null : editing ? (
+      <>
+        <PhoneButton icon="✓" label="Done" onClick={stopEditing} />
+        <PhoneButton icon={<b>B</b>} label="Bold" active={fmtState.bold} onClick={() => toggle("bold")} />
+        <PhoneButton icon={<i>I</i>} label="Italic" active={fmtState.italic} onClick={() => toggle("italic")} />
+        <PhoneButton icon={<u>U</u>} label="Underline" active={fmtState.underline} onClick={() => toggle("underline")} />
+        <PhoneButton icon="A⁻" label="Smaller" onClick={() => grow(-1)} />
+        <PhoneButton icon="A⁺" label="Bigger" onClick={() => grow(1)} />
+        <PhoneButton icon={<span style={{ color: "#c00000" }}>A</span>} label="Color" onClick={() => setMenu(bottomMenu("font"))} />
+      </>
+    ) : sel ? (
+      <>
+        <PhoneButton icon="✕" label="Deselect" onClick={() => setSelected(null)} />
+        {sel.kind === "shape" && <PhoneButton icon="✎" label="Edit text" onClick={() => startEditing(sel.key)} />}
+        {sel.kind === "shape" && <PhoneButton icon={<b>B</b>} label="Bold" active={fmtState.bold} onClick={() => toggle("bold")} />}
+        {sel.kind === "shape" && <PhoneButton icon="A⁺" label="Bigger" onClick={() => grow(1)} />}
+        {sel.kind === "shape" && <PhoneButton icon="A⁻" label="Smaller" onClick={() => grow(-1)} />}
+        {sel.kind === "shape" && <PhoneButton icon="≡" label="Center" onClick={() => align("ctr")} />}
+        {sel.kind === "shape" && <PhoneButton icon="•≡" label="Bullets" onClick={() => bullets("bullet")} />}
+        {sel.kind !== "table" && <PhoneButton icon="🪣" label="Fill" onClick={() => setMenu(bottomMenu("fill"))} />}
+        {sel.kind !== "table" && <PhoneButton icon="▢" label="Outline" onClick={() => setMenu(bottomMenu("outline"))} />}
+        <PhoneButton icon="⧉" label="Duplicate" onClick={() => { copySelected(); paste(); }} />
+        <PhoneButton icon="⤒" label="To front" onClick={() => arrange("front")} />
+        <PhoneButton icon="⤓" label="To back" onClick={() => arrange("back")} />
+        <PhoneButton icon="🗑" label="Delete" onClick={deleteSelected} />
+      </>
+    ) : (
+      <>
+        <PhoneButton icon="＋" label="New slide" onClick={() => newSlide()} />
+        <PhoneButton icon="🅰" label="Text box" onClick={insertTextBox} />
+        <PhoneButton icon="◇" label="Shape" onClick={() => setMenu(bottomMenu())} />
+        <PhoneButton icon="🖼" label="Picture" onClick={() => void insertPicture()} />
+        <PhoneButton icon="⧉" label="Copy slide" onClick={() => duplicateSlide()} />
+        <PhoneButton icon="◌" label={curPart && attr(doc.slideXml(curPart), "show") === "0" ? "Unhide" : "Hide"} onClick={() => toggleHidden(curIndex)} />
+        <PhoneButton icon="🗑" label="Delete slide" disabled={slides.length <= 1} onClick={() => deleteSlide()} />
+      </>
+    );
+    return (
+      <>
+        <PhoneShell
+          appName="Slides"
+          docName={doc ? file.name : undefined}
+          dirty={dirty}
+          menu={[
+            { label: "New presentation", onClick: newPresentation },
+            { label: "Open…", onClick: open },
+            { label: "Save", onClick: () => void save(), disabled: !doc },
+            { label: "Save as…", onClick: () => void save(true), disabled: !doc },
+            { label: "Present from start", onClick: () => { commitEditing.current(); setShowFrom(0); }, disabled: !doc },
+            { label: "Present this slide", onClick: () => { commitEditing.current(); setShowFrom(curIndex); }, disabled: !doc },
+          ]}
+          actions={doc && (
+            <>
+              <button className="os-phone-iconbtn" aria-label="Undo" disabled={!history.current?.canUndo} onClick={undo}>↶</button>
+              <button className="os-phone-iconbtn" aria-label="Redo" disabled={!history.current?.canRedo} onClick={redo}>↷</button>
+              <button className="os-phone-iconbtn" aria-label="Present" onClick={() => { commitEditing.current(); setShowFrom(curIndex); }}>▶</button>
+            </>
+          )}
+          toolbar={toolbar}
+        >
+          {mainArea}
+          {doc && (
+            <div className="sl-phone-main">
+              {canvas}
+              <div className="sl-phone-slidebar">Slide {curIndex + 1} of {slides.length}{notes ? " · has notes" : ""}</div>
+              {thumbnails}
+            </div>
+          )}
+        </PhoneShell>
+        {overlays}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <AppShell
+        appName="Slides"
+        docName={doc ? file.name : undefined}
+        dirty={dirty}
+        ribbon={ribbon}
+        status={doc ? <>
+          <span>Slide {curIndex + 1} of {slides.length}</span>
+          {doc.hasVbaProject && <span title="Macros are kept when you save; running them comes in a later version">Contains macros (kept, not run yet)</span>}
+          {history.current?.undoLabel && <span>Undo: {history.current.undoLabel} (Ctrl+Z)</span>}
+        </> : <span>Ready</span>}
+      >
+        <div className="sl-center" style={{ flexDirection: "column" }}>
+          {mainArea}
+          {doc && (
+            <div className="sl-main">
+              {thumbnails}
+              <div className="sl-center">
+                {canvas}
+                <div className={"sl-notes" + (notes ? "" : " empty")}>{notes || "No speaker notes on this slide."}</div>
+              </div>
+            </div>
+          )}
+        </div>
+      </AppShell>
+      {overlays}
     </>
   );
 }
@@ -722,6 +851,7 @@ function ColorButton({ label, icon, disabled, onPick }: { label: string; icon: R
 }
 
 function Thumbnails(props: {
+  strip?: boolean;
   slides: { part: string; hidden: boolean }[];
   current: number;
   sceneFor: (part: string) => Scene;
@@ -733,13 +863,13 @@ function Thumbnails(props: {
   const [drag, setDrag] = useState<{ from: number; over: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.querySelector(".sl-thumb.active")?.scrollIntoView({ block: "nearest" });
+    ref.current?.querySelector(".sl-thumb.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [props.current]);
   return (
-    <div className="sl-thumbs" ref={ref}>
+    <div className={props.strip ? "sl-thumbs sl-thumbs-strip" : "sl-thumbs"} ref={ref}>
       {props.slides.map((s, i) => {
         const scene = props.sceneFor(s.part);
-        const scale = 160 / scene.width;
+        const scale = (props.strip ? 96 : 160) / scene.width;
         return (
           <div
             key={s.part}
