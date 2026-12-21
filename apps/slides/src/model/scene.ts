@@ -470,9 +470,6 @@ function partOfShape(ctx: Ctx, el: XElement): string {
   const root = el.ownerDocument?.documentElement;
   if (root === ctx.layoutRoot && ctx.layoutPart) return ctx.layoutPart;
   if (root === ctx.masterRoot && ctx.masterPart) return ctx.masterPart;
-  if (ctx.doc.slides.length && root) {
-    for (const s of ctx.doc.slides) if (ctx.doc.pkg.getXml(s.part)?.documentElement === root) return s.part;
-  }
   return ctx.slidePart;
 }
 
@@ -793,13 +790,17 @@ function schemeEl(val: string): XElement {
   return (schemeElCache[val] ??= parseXml(`<a:schemeClr xmlns:a="${NS.a}" val="${val}"/>`).documentElement);
 }
 
-function promptFor(ctx: Ctx, chain: XElement[], type: string): string {
-  for (const c of chain.slice(1)) {
-    const text = children(path(c, "p:txBody"), NS.a, "p")
+function promptFor(_ctx: Ctx, chain: XElement[], type: string): string {
+  // Layouts can carry their own prompt text (p:ph customPrompt="1"); otherwise PowerPoint's defaults.
+  const lay = chain[1];
+  const ph = lay ? child(nvPr(lay), NS.p, "ph") : null;
+  if (lay && attr(ph, "customPrompt") === "1") {
+    const text = children(path(lay, "p:txBody"), NS.a, "p")
       .map((p) => children(p, NS.a, "r").map((r) => child(r, NS.a, "t")?.textContent ?? "").join(""))
       .find((t) => t.trim());
     if (text) return text;
   }
+  if (type === "subTitle") return "Click to add subtitle";
   const t = normType(type);
   return t === "title" ? "Click to add title" : t === "body" ? "Click to add text" : "";
 }

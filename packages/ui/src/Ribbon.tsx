@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type MouseEvent } from "react";
 
 export interface RibbonTabDef {
   id: string;
@@ -61,7 +61,7 @@ export interface RibbonButtonProps {
   title?: string;
   /** Hide the text label (icon-only small button). */
   iconOnly?: boolean;
-  onClick?: () => void;
+  onClick?: (e: MouseEvent<HTMLButtonElement>) => void;
 }
 
 export function RibbonButton({ label, icon, large, pressed, disabled, title, iconOnly, onClick }: RibbonButtonProps) {

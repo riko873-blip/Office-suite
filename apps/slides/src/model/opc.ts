@@ -164,6 +164,18 @@ export class OpcPackage {
     return id;
   }
 
+  addExternalRel(sourcePart: string, type: string, target: string): string {
+    const id = this.addRel(sourcePart, type, "/__ext__");
+    const doc = this.getXml(relsPartFor(sourcePart))!;
+    for (const r of children(doc.documentElement, NS.rel, "Relationship")) {
+      if (attr(r, "Id") === id) {
+        r.setAttribute("Target", target);
+        r.setAttribute("TargetMode", "External");
+      }
+    }
+    return id;
+  }
+
   removeRel(sourcePart: string, id: string) {
     const relsName = relsPartFor(sourcePart);
     const doc = this.getXml(relsName);

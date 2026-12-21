@@ -93,7 +93,7 @@ describe("pptx model", () => {
     const added = edit.addSlide(doc, layout, 0);
     expect(doc.slides.map((s) => s.part)[1]).toBe(added);
     const sc = buildScene(doc, added, { showPrompts: true });
-    expect(sc.shapes.filter((s) => s.owner === "slide").map((s) => s.text?.prompt)).toEqual(["Click to edit Master title style", "Click to edit Master text styles"]);
+    expect(sc.shapes.filter((s) => s.owner === "slide").map((s) => s.text?.prompt)).toEqual(["Click to add title", "Click to add text"]);
     const dup = edit.duplicateSlide(doc, 2);
     expect(doc.slides[3].part).toBe(dup);
     edit.moveSlide(doc, 3, 0);
@@ -123,5 +123,26 @@ describe("pptx model", () => {
     expect(own[2].geometry.preset).toBe("ellipse");
     expect(own[2].text!.paragraphs[0].runs[0].color).toBe("rgb(255,255,255)");
     expect(own[3].text!.paragraphs[0].runs[0].text).toBe("Note");
+  });
+});
+
+import { blankPresentation } from "../src/model/template";
+import { writeFileSync, mkdirSync } from "node:fs";
+
+describe("blank presentation", () => {
+  it("builds a valid deck we can edit", async () => {
+    const doc = await PptxDocument.load(blankPresentation());
+    expect(doc.slides).toHaveLength(1);
+    const s = buildScene(doc, doc.slides[0].part, { showPrompts: true });
+    const own = s.shapes.filter((x) => x.owner === "slide");
+    expect(own.map((x) => x.text?.prompt)).toEqual(["Click to add title", "Click to add subtitle"]);
+    expect(own[0].text!.paragraphs[0].endSize).toBe(60);
+    const layouts = doc.layoutsOfMaster(doc.masters()[0]);
+    expect(layouts.map((l) => doc.layoutName(l))).toEqual(["Title Slide", "Title and Content", "Title Only", "Blank"]);
+    edit.addSlide(doc, layouts[1], 0);
+    const s2 = buildScene(doc, doc.slides[1].part, { showPrompts: true });
+    expect(s2.shapes.filter((x) => x.owner === "slide").map((x) => x.text?.prompt)).toEqual(["Click to add title", "Click to add text"]);
+    mkdirSync("/tmp/slides-out", { recursive: true });
+    writeFileSync("/tmp/slides-out/blank.pptx", await doc.pkg.save());
   });
 });

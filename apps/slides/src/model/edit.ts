@@ -83,7 +83,7 @@ function ensureSpPr(el: XElement): XElement {
 export interface ParagraphEdit {
   /** Source a:p to copy paragraph properties from. */
   source?: XElement;
-  runs: { text: string; kind: "r" | "br" | "fld"; source?: XElement }[];
+  runs: { text: string; kind: "r" | "br" | "fld"; source?: XElement; format?: RunFormat }[];
 }
 
 export function ensureTxBody(el: XElement): XElement {
@@ -134,6 +134,15 @@ export function setParagraphs(doc: PptxDocument, txBody: XElement, edits: Paragr
           for (const k of children(c)) n.appendChild(k);
           run.appendChild(n);
         } else run.appendChild(c);
+      }
+      if (r.format) {
+        let rp = child(run, NS.a, "rPr");
+        if (!rp) {
+          rp = createEl(d, "a:rPr");
+          rp.setAttribute("lang", "en-US");
+          run.appendChild(rp);
+        }
+        applyToRPr(rp, r.format);
       }
       const t = createEl(d, "a:t");
       t.appendChild(d.createTextNode(r.text));
@@ -518,3 +527,60 @@ export function notesText(doc: PptxDocument, slidePart: string): string {
   return "";
 }
 
+
+// ---------------------------------------------------------------------------
+// Clipboard
+
+export interface ShapeClip {
+  xml: string;
+  part: string;
+}
+
+export function copyShape(shape: SceneShape): ShapeClip {
+  return { xml: serializeXml(shape.el as unknown as Document), part: shape.part };
+}
+
+/** Paste a copied shape onto a slide, remapping relationship ids and shape ids. Returns the new element. */
+export function pasteShape(doc: PptxDocument, slidePart: string, clip: ShapeClip, offset: number): XElement {
+  const tree = spTreeOf(doc, slidePart);
+  const el = tree.ownerDocument!.importNode(parseXml(clip.xml).documentElement, true) as XElement;
+  // New ids for this shape and any children.
+  let id = nextShapeId(doc.slideXml(slidePart));
+  const ids = el.getElementsByTagNameNS(NS.p, "cNvPr");
+  for (let i = 0; i < ids.length; i++) (ids[i] as XElement).setAttribute("id", String(id++));
+  // Relationship ids (pictures, links) must point to rels of the target slide.
+  const remap = new Map<string, string>();
+  const all = [el, ...Array.from(el.getElementsByTagName("*") as unknown as ArrayLike<XElement>)];
+  for (const node of all) {
+    for (let i = 0; i < node.attributes.length; i++) {
+      const a = node.attributes[i];
+      if (a.namespaceURI !== NS.r) continue;
+      if (clip.part === slidePart) continue;
+      let next = remap.get(a.value);
+      if (!next) {
+        const rel = doc.pkg.rel(clip.part, a.value);
+        if (!rel) continue;
+        next = rel.external ? doc.pkg.addExternalRel(slidePart, rel.type, rel.target) : doc.pkg.addRel(slidePart, rel.type, rel.target);
+        remap.set(a.value, next);
+      }
+      a.value = next;
+    }
+  }
+  if (offset) {
+    const off = path(child(el, NS.p, "spPr") ?? child(el, NS.p, "grpSpPr"), "a:xfrm", "a:off") ?? path(child(el, NS.p, "xfrm"), "a:off");
+    if (off) {
+      off.setAttribute("x", String((attrNum(off, "x") ?? 0) + offset));
+      off.setAttribute("y", String((attrNum(off, "y") ?? 0) + offset));
+    }
+  }
+  tree.appendChild(el);
+  doc.pkg.markDirty(slidePart);
+  return el;
+}
+
+export function setSlideHidden(doc: PptxDocument, slidePart: string, hidden: boolean) {
+  const root = doc.slideXml(slidePart);
+  if (hidden) root.setAttribute("show", "0");
+  else root.removeAttribute("show");
+  doc.pkg.markDirty(slidePart);
+}
