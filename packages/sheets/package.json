@@ -1,0 +1,24 @@
+{
+  "name": "@office/sheets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@office/numfmt": "workspace:*",
+    "@office/ooxml": "workspace:*",
+    "@office/vba": "workspace:*",
+    "fflate": "^0.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@xmldom/xmldom": "^0.9.8",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}
