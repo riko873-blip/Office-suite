@@ -1,0 +1,35 @@
+{
+  "name": "@office/sheets-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p . && vite build",
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@office/numfmt": "workspace:*",
+    "@office/sheets": "workspace:*",
+    "@office/ui": "workspace:*",
+    "@office/vba": "workspace:*",
+    "@tauri-apps/api": "^2.9.0",
+    "@tauri-apps/plugin-dialog": "^2.4.0",
+    "@tauri-apps/plugin-fs": "^2.4.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.1.12",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.2",
+    "@xmldom/xmldom": "^0.9.8",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.5",
+    "vitest": "^3.2.4"
+  }
+}

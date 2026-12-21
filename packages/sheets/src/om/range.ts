@@ -1,3 +1,4 @@
+import { estimateTextWidth } from "../styles";
 import { formatValue, isDateFormat } from "@office/numfmt";
 import {
   Missing, VbArray, VbDate, VbErrorValue, VbNull, VbaError, deref, isNumericString, isVbObject, parseDateString,
@@ -748,18 +749,6 @@ function colArg(v: Value): number {
 }
 
 /** Rough text width in points for AutoFit. */
-export function estimateTextWidth(text: string, font: Font): number {
-  let units = 0;
-  for (const ch of text) {
-    if (/[il.,:;'|!]/.test(ch)) units += 0.3;
-    else if (/[fjtrI ]/.test(ch)) units += 0.4;
-    else if (/[mwMW@]/.test(ch)) units += 0.9;
-    else if (/[A-Z0-9#$%&]/.test(ch)) units += 0.65;
-    else units += 0.55;
-  }
-  return units * font.size * (font.bold ? 1.07 : 1);
-}
-
 export function colorIndexToColor(i: number): { rgb: string } | undefined {
   if (i === XL.xlnone || i === XL.xlautomatic || i < 1 || i > 56) return undefined;
   return { rgb: "FF" + INDEXED_COLORS[i + 7] };
@@ -1108,3 +1097,5 @@ function listFormula(v: Value): string {
 }
 
 export { splitSheetRef };
+
+export { estimateTextWidth };

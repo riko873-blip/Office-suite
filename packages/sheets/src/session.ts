@@ -3,6 +3,8 @@ import { Workbook, type Shape, type Worksheet } from "./model";
 import { readXlsx } from "./read";
 import { writeXlsx } from "./write";
 import { ExcelApp, type ExcelServices } from "./om/app";
+import { RangeObj } from "./om/range";
+import type { RangeRef } from "./address";
 
 export interface MacroResult {
   ok: boolean;
@@ -66,6 +68,37 @@ export class WorkbookSession {
     } catch (e) {
       return { ok: false, error: e instanceof VbaError ? { number: e.number, message: e.message } : { number: 0, message: String(e) }, ms: Date.now() - t0 };
     }
+  }
+
+  /**
+   * Fire a worksheet event handler such as Worksheet_Change(Target) or
+   * Worksheet_SelectionChange(Target), plus the matching Workbook_Sheet* handler.
+   * Returns undefined when macros are off or no handler exists.
+   */
+  fireSheetEvent(ws: Worksheet, event: "Change" | "SelectionChange" | "Activate" | "Deactivate", target?: RangeRef[]): MacroResult | undefined {
+    if (!this.runtime || !this.app.enableEvents) return undefined;
+    const t0 = Date.now();
+    const args = target ? [new RangeObj(this.app, ws, target.map((a) => ({ ...a })))] : [];
+    try {
+      let fired = ws.codeName ? this.runtime.fireEvent(ws.codeName, `Worksheet_${event}`, args) : false;
+      const wbArgs = [this.app.wrapSheet(ws), ...args];
+      if (this.runtime.fireEvent(this.workbook.codeName, `Workbook_Sheet${event}`, wbArgs)) fired = true;
+      return fired ? { ok: true, ms: Date.now() - t0 } : undefined;
+    } catch (e) {
+      return { ok: false, error: e instanceof VbaError ? { number: e.number, message: e.message } : { number: 0, message: String(e) }, ms: Date.now() - t0 };
+    }
+  }
+
+  /** Workbook_BeforeSave. Returns true when the handler set Cancel. */
+  fireBeforeSave(): boolean {
+    if (!this.runtime || !this.app.enableEvents) return false;
+    const args: Value[] = [false, false]; // SaveAsUI, Cancel (ByRef)
+    try {
+      this.runtime.fireEvent(this.workbook.codeName, "Workbook_BeforeSave", args);
+    } catch {
+      return false; // a failing handler doesn't block saving
+    }
+    return args[1] === true;
   }
 
   /** A shape or button was clicked: run its assigned macro. */
