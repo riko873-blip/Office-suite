@@ -121,7 +121,9 @@ fn msgbox<R: Runtime>(app: &AppHandle<R>, req: &DialogReq) -> i64 {
         _ => MessageDialogButtons::Ok,
     };
     let title = if req.title.is_empty() { "Sheets".to_string() } else { req.title.clone() };
+    #[allow(unused_mut)]
     let mut builder = app.dialog().message(req.prompt.clone()).title(title).kind(kind).buttons(buttons);
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window("main") {
         builder = builder.parent(&w);
     }
@@ -168,6 +170,7 @@ fn file_dialog<R: Runtime>(app: &AppHandle<R>, req: &DialogReq, save: bool) -> O
         let exts: Vec<&str> = f.extensions.iter().map(|s| s.as_str()).collect();
         d = d.add_filter(f.name.clone(), &exts);
     }
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window("main") {
         d = d.set_parent(&w);
     }
