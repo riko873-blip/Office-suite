@@ -1,6 +1,6 @@
 import type { OpcPackage } from "@office/ooxml";
 import { cellKey, keyCol, keyRow, type RangeRef } from "./address";
-import { StyleTable } from "./styles";
+import { StyleTable, estimateTextWidth } from "./styles";
 
 /** Excel error values. */
 export type ErrorCode = "#NULL!" | "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#N/A" | "#GETTING_DATA" | "#SPILL!" | "#CALC!";
@@ -178,7 +178,43 @@ export class Worksheet {
   rowHeight(row: number): number {
     const r = this.rows.get(row);
     if (r?.hidden) return 0;
-    return r?.height ?? this.defaultRowHeight;
+    if (r?.customHeight && r.height !== undefined) return r.height;
+    // Like Excel, rows without a custom height grow to fit their tallest content.
+    return this.autoRowHeight(row) ?? r?.height ?? this.defaultRowHeight;
+  }
+
+  private layoutCache = { size: -1, merges: -1, maxCol: 0, merged: new Set<number>() };
+
+  /** Height (points) that fits the row's content, or undefined for a row with no cells. */
+  autoRowHeight(row: number): number | undefined {
+    const lc = this.layoutCache;
+    if (lc.size !== this.cells.size || lc.merges !== this.merges.length) {
+      lc.size = this.cells.size;
+      lc.merges = this.merges.length;
+      lc.maxCol = 0;
+      for (const k of this.cells.keys()) { const c = keyCol(k); if (c > lc.maxCol) lc.maxCol = c; }
+      lc.merged = new Set();
+      for (const m of this.merges) {
+        if ((m.r2 - m.r1 + 1) * (m.c2 - m.c1 + 1) > 100_000) continue;
+        for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) lc.merged.add(cellKey(r, c));
+      }
+    }
+    let h = -1;
+    for (let c = 1; c <= lc.maxCol; c++) {
+      const k = cellKey(row, c);
+      const cell = this.cells.get(k);
+      if (!cell) continue;
+      const st = this.workbook.styles.get(cell.s);
+      const size = st.font.size || 11;
+      let lines = 1;
+      if (st.alignment.wrapText && typeof cell.v === "string" && cell.v && !lc.merged.has(k)) {
+        const widthPt = Math.max(1, widthToPoints(this.colWidth(c)) - 5);
+        lines = cell.v.split("\n").reduce((n, para) => n + Math.max(1, Math.ceil(estimateTextWidth(para, st.font) / widthPt)), 0);
+      }
+      h = Math.max(h, lines * size * 1.32 + 0.5);
+    }
+    if (h < 0) return undefined;
+    return Math.min(409, Math.round(h / 0.75) * 0.75);
   }
 
   /** Bounding box of used cells (Excel's UsedRange), or undefined if empty. */

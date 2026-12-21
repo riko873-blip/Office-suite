@@ -219,7 +219,12 @@ export class ExcelApp extends Obj implements VbaHost {
       case "activeworkbook": return this.wrapBook(this.activeWorkbook);
       case "thisworkbook": return this.wrapBook(this.thisWorkbook);
       case "activesheet": return this.wrapSheet(ws);
-      case "activecell": { const sel = this.selectionOf(ws); return new RangeObj(this, ws, [{ r1: sel.r1, c1: sel.c1, r2: sel.r1, c2: sel.c1 }]); }
+      case "activecell": {
+        const sel = this.selectionOf(ws);
+        const ac = parseRange(ws.view.activeCell ?? "");
+        if (ac && sel.areas.some((x) => ac.r1 >= x.r1 && ac.r1 <= x.r2 && ac.c1 >= x.c1 && ac.c1 <= x.c2)) return new RangeObj(this, ws, [{ r1: ac.r1, c1: ac.c1, r2: ac.r1, c2: ac.c1 }]);
+        return new RangeObj(this, ws, [{ r1: sel.r1, c1: sel.c1, r2: sel.r1, c2: sel.c1 }]);
+      }
       case "selection": return this.selectionOf(ws);
       case "activewindow": return new WindowObj(this);
       case "windows": return a.length ? new WindowObj(this) : new SimpleCollection("Windows", [new WindowObj(this)]);

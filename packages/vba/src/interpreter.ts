@@ -244,7 +244,9 @@ export class Runtime {
     const m = this.modules.get(moduleName.toLowerCase());
     const p = m?.procs.get(procName.toLowerCase())?.[0];
     if (!m || !p) return false;
-    this.topLevel(() => this.invoke(m, p, args.map((v) => ({ value: v })), undefined));
+    // Arguments are passed by reference so handlers can set e.g. Cancel = True.
+    const refs = args.map((_, i) => ({ ref: { get: () => args[i], set: (v: Value) => { args[i] = v; } } }));
+    this.topLevel(() => this.invoke(m, p, refs, undefined));
     return true;
   }
 

@@ -189,3 +189,17 @@ export function colorToVba(c: Color | undefined, fallback = 0): number {
   const r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
   return r + g * 256 + b * 65536;
 }
+
+/** Rough text width in points for a font (used where no canvas is available: AutoFit, row heights). */
+export function estimateTextWidth(text: string, font: Font): number {
+  let units = 0;
+  for (const ch of text) {
+    if (/[il.,:;'|!]/.test(ch)) units += 0.3;
+    else if (/[fjtrI ]/.test(ch)) units += 0.4;
+    else if (/[mwMW@]/.test(ch)) units += 0.9;
+    else if (/[A-Z0-9#$%&]/.test(ch)) units += 0.65;
+    else units += 0.55;
+  }
+  return units * font.size * (font.bold ? 1.07 : 1);
+}
+
