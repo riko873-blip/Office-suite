@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
+import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export const isMobile = typeof navigator !== "undefined" && /Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -106,4 +107,45 @@ export async function confirmDiscard(name: string): Promise<boolean> {
 export async function startupFile(): Promise<string | null> {
   if (!isTauri) return null;
   return invoke<string | null>("startup_file");
+}
+
+export interface PickedImage {
+  name: string;
+  bytes: Uint8Array;
+}
+
+function pickWithInput(capture: boolean): Promise<PickedImage | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    if (capture) input.setAttribute("capture", "environment");
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return resolve(null);
+      resolve({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+    };
+    input.click();
+  });
+}
+
+/** Pick a picture from files / the phone's gallery, or take one with the camera. */
+export async function pickImage(camera = false): Promise<PickedImage | null> {
+  if (isTauri && !camera) {
+    const path = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Pictures", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"] }],
+    });
+    if (!path || Array.isArray(path)) return null;
+    return { name: baseName(path).replace(/\.docx$/i, ""), bytes: await readFile(path) };
+  }
+  return pickWithInput(camera);
+}
+
+/** Open a link in the system browser / mail app. */
+export async function openExternal(url: string): Promise<void> {
+  if (!/^(https?|mailto|tel):/i.test(url)) throw new Error("Only web, email and phone links can be opened.");
+  if (isTauri) await tauriOpenUrl(url);
+  else window.open(url, "_blank", "noopener");
 }

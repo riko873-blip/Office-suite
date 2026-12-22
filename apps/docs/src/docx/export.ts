@@ -3,6 +3,7 @@ import type { Mark, Node as PMNode } from "prosemirror-model";
 import type { DocxDocument } from "./import";
 import { allocateNewLists, NEW_BULLET, NEW_DECIMAL } from "./numbering";
 import type { PropList } from "./schema";
+import { EMU_PER_PX, getPicture, resizeDrawingXml, writeNewPicture } from "./pictures";
 
 // Child order required by the WordprocessingML schema. Word refuses files
 // whose property children are out of order, so everything we write is sorted.
@@ -48,6 +49,7 @@ interface ExportCtx {
   d: DocxDocument;
   pkg: OpcPackage;
   listIds: Record<string, string>;
+  docPrSeq?: number;
   textWidthTw: number;
 }
 
@@ -167,7 +169,7 @@ function writeInlines(ctx: ExportCtx, parent: PMNode): string {
         addToRun(writeRPr(node.marks), node.attrs.type === "page" ? '<w:br w:type="page"/>' : "<w:br/>");
         break;
       case "image":
-        addToRun(writeRPr(node.marks), node.attrs.xml);
+        addToRun(writeRPr(node.marks), imageXml(ctx, node));
         break;
       case "opaque_inline":
         flushRun();
@@ -177,6 +179,31 @@ function writeInlines(ctx: ExportCtx, parent: PMNode): string {
   });
   flushLink();
   return out;
+}
+
+function imageXml(ctx: ExportCtx, node: PMNode): string {
+  const a = node.attrs;
+  const w = Math.max(1, Math.round(a.width ?? 100));
+  const h = Math.max(1, Math.round(a.height ?? 100));
+  if (a.newId) {
+    const pic = getPicture(a.newId);
+    if (!pic) return "";
+    return writeNewPicture(ctx.pkg, ctx.d.mainPath, pic, w, h, nextDocPrId(ctx), a.alt ?? "");
+  }
+  // Unchanged size: write the original XML byte for byte.
+  if (a.cx == null || Math.round(a.cx / EMU_PER_PX) === w) {
+    if (a.cy == null || Math.round(a.cy / EMU_PER_PX) === h) return a.xml;
+  }
+  return resizeDrawingXml(a.xml, Math.round(w * EMU_PER_PX), Math.round(h * EMU_PER_PX));
+}
+
+/** docPr ids must be unique in the document; start above any already used. */
+function nextDocPrId(ctx: ExportCtx): number {
+  if (ctx.docPrSeq === undefined) {
+    const text = ctx.pkg.getText(ctx.d.mainPath) ?? "";
+    ctx.docPrSeq = Math.max(0, ...[...text.matchAll(/<wp:docPr\b[^>]*\bid="(\d+)"/g)].map((m) => Number(m[1])));
+  }
+  return ++ctx.docPrSeq;
 }
 
 function hyperlinkAttrs(ctx: ExportCtx, link: Mark): string {
