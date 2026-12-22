@@ -3,6 +3,7 @@ import type { Node as PMNode, Mark } from "prosemirror-model";
 import { schema, type PropList } from "./schema";
 import { readNumbering, type NumberingInfo } from "./numbering";
 import { readStyles, type StyleInfo } from "./styles";
+import { CHART_NS, chartSvg } from "./chart";
 
 export interface PageSetup {
   widthTw: number;
@@ -20,6 +21,8 @@ export interface DocxDocument {
   numbering: NumberingInfo;
   page: PageSetup;
   hasMacros: boolean;
+  /** Page colour (hex without #); undefined = leave document.xml's <w:background> as it is. */
+  pageColor?: string | null;
 }
 
 export interface ImportOptions {
@@ -339,7 +342,22 @@ function readDrawing(ctx: Ctx, drawing: Element, rPr: Element | undefined, marks
     if (path && bytes) src = ctx.imageUrl(path, bytes);
   }
   if (!src) {
-    // Charts, shapes, SmartArt: keep, show a placeholder.
+    const chart = drawing.getElementsByTagNameNS(CHART_NS, "chart")[0];
+    const rid = chart?.getAttributeNS(NS.r, "id");
+    const chartPath = rid ? ctx.pkg.getRelTargetPath(ctx.mainPath, rid) : undefined;
+    const chartXml = chartPath ? ctx.pkg.getText(chartPath) : undefined;
+    if (chartXml && width && height) {
+      try {
+        const svg = chartSvg(chartXml, width, height);
+        src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+        return schema.nodes.image.create({ xml, src, width, height, cx, cy, alt: alt || "Chart" }, null, marks);
+      } catch {
+        // fall through to the placeholder
+      }
+    }
+  }
+  if (!src) {
+    // Shapes, SmartArt: keep, show a placeholder.
     const xmlRun = `<w:r>${rPr ? ctx.rw.raw(rPr) : ""}${xml}</w:r>`;
     return schema.nodes.opaque_inline.create({ xml: xmlRun, text: "[drawing]", kind: "drawing" }, null, linkOnly(marks));
   }
@@ -392,7 +410,7 @@ function readTable(ctx: Ctx, tbl: Element): PMNode {
   );
 }
 
-function readPage(sectPr: string | null): PageSetup {
+export function readPage(sectPr: string | null): PageSetup {
   const page: PageSetup = {
     widthTw: 12240,
     heightTw: 15840,

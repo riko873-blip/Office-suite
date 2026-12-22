@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toggleMark } from "prosemirror-commands";
 import { redo, redoDepth, undo, undoDepth } from "prosemirror-history";
-import type { Command, EditorState } from "prosemirror-state";
+import { AllSelection, TextSelection, type Command, type EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -20,6 +20,7 @@ import {
   insertTable,
   setAlign,
   setMark,
+  setParaAttrs,
   setStyle,
   tableCommands,
   toggleList,
@@ -28,12 +29,17 @@ import {
 } from "./editor";
 
 import { FindBar } from "./FindBar";
+import { applyFormat, changeCase, formatMarks, growFont, indentAny, LINE_SPACINGS, paraSpacing, setBorders, setIndentPt, setLineSpacing, setShading, setSpacingPt, sortParagraphs, toggleSpace, type CaseMode } from "./paraFormat";
+import { columnInfo, MARGINS, PAPER_SIZES, pageColorFromDocument, setColumns, setMargins, setOrientation, setPageSize, type ColumnPreset } from "../docx/section";
+import { readPage } from "../docx/import";
+import { SYMBOLS, EMOJI, insertText, insertColumnBreak, insertSectionBreak, dateFormats } from "./insertCommands";
+import { WORD_KEYMAP, WORD_SHORTCUTS } from "./shortcuts";
 import { LinkBar, LinkDialog } from "./LinkUI";
 import { linkAt, removeLink, setLink } from "./links";
 import { pictureInsertCommand, resizePicture, selectedImage } from "./pictureCommands";
 import { Icon } from "./phone/icons";
 import { FilePage, loadRecent, rememberRecent } from "./phone/FilePage";
-import { useIsPhone, AppShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconBtn, PhoneIconRow, PhoneShell, Ribbon, ColorGrid, RibbonButton, RibbonGroup, RibbonStack, Icon as UiIcon, type CommandDef } from "@office/ui";
+import { useIsPhone, AppShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconBtn, PhoneIconRow, PhoneShell, Ribbon, ColorGrid, RibbonButton, RibbonGroup, RibbonStack, RibbonRow, Dialog, Icon as UiIcon, type CommandDef, type MenuEntry } from "@office/ui";
 import { openExternal, pickImage } from "./files";
 import { baseName, confirmDiscard, isTauri, openPath, pickAndOpen, saveBytes, startupFile } from "./files";
 
@@ -124,6 +130,8 @@ export function App() {
 
   // fileKeys is memoised before find state exists; reach the setter through a ref.
   const linkDialogRef = useRef<() => void>(() => {});
+  /** App-level actions the Word shortcuts call; refreshed every render. */
+  const actionsRef = useRef<Record<string, () => void>>({});
   const setFindRef = useRef<(v: { replace: boolean } | null) => void>(() => {});
   const fileKeys = useMemo<Record<string, Command>>(() => {
     const run = (fn: () => void): Command => () => {
@@ -139,6 +147,11 @@ export function App() {
       "Mod-f": run(() => setFindRef.current({ replace: false })),
       "Mod-h": run(() => setFindRef.current({ replace: true })),
       "Mod-k": run(() => linkDialogRef.current()),
+      F12: run(() => void doSave(true)),
+      "Mod-w": run(() => void doNew()),
+      ...Object.fromEntries(
+        Object.entries(WORD_KEYMAP).map(([key, action]) => [key, run(() => actionsRef.current[action]?.())]),
+      ),
     };
   }, [doOpen, doSave, doNew]);
 
@@ -238,6 +251,141 @@ export function App() {
   const [lastHighlight, setLastHighlight] = useState("yellow");
   const [spell, setSpell] = useState(true);
   const [info, setInfo] = useState<string | null>(null);
+  const [painter, setPainter] = useState<null | { marks: readonly import("prosemirror-model").Mark[]; sticky: boolean }>(null);
+  const [showMarks, setShowMarks] = useState(false);
+  const [gridlines, setGridlines] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [autoSave, setAutoSave] = useState(() => localStorage.getItem("docs.autosave") === "1");
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [pageInfo, setPageInfo] = useState({ page: 1, pages: 1 });
+  const [pageColor, setPageColorState] = useState<string | null>(null);
+  useEffect(() => {
+    setPageColorState(current.docx.pageColor !== undefined ? current.docx.pageColor : pageColorFromDocument(current.docx.pkg.getText(current.docx.mainPath) ?? ""));
+  }, [current.docx]);
+  const setPageColor = (hex: string | null) => {
+    const c = hex ? hex.replace("#", "").toUpperCase() : null;
+    current.docx.pageColor = c;
+    setPageColorState(c);
+    setDirty(true);
+  };
+  /** Change the final section's page setup (margins, size, columns...). */
+  const updateSection = (fn: (sectPr: string | null) => string) => {
+    const d = current.docx;
+    d.sectPr = fn(d.sectPr);
+    d.page = readPage(d.sectPr);
+    setCurrent({ ...current });
+    setDirty(true);
+    view.current?.focus();
+  };
+
+  // F1 and F12 work wherever the focus is, like Word.
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "F1") {
+        e.preventDefault();
+        setHelpOpen(true);
+      } else if (e.key === "F12" && !e.ctrlKey && !(e.target as HTMLElement).closest?.(".ProseMirror")) {
+        e.preventDefault();
+        void doSave(true);
+      }
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [doSave]);
+  // Esc leaves Focus mode; Ctrl+mouse wheel zooms, like Word.
+  useEffect(() => {
+    if (!focusMode) return;
+    const k = (e: KeyboardEvent) => e.key === "Escape" && setFocusMode(false);
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [focusMode]);
+  useEffect(() => {
+    const w = (e: WheelEvent) => {
+      if (!e.ctrlKey || !(e.target as HTMLElement).closest?.(".canvas")) return;
+      e.preventDefault();
+      setZoom((z) => Math.max(0.5, Math.min(3, Math.round((z + (e.deltaY < 0 ? 0.1 : -0.1)) * 10) / 10)));
+    };
+    window.addEventListener("wheel", w, { passive: false });
+    return () => window.removeEventListener("wheel", w);
+  }, []);
+
+  // Format painter: apply on the next selection made with the mouse or finger.
+  useEffect(() => {
+    if (!painter) return;
+    const up = () => {
+      setTimeout(() => {
+        const v = view.current;
+        if (!v || v.state.selection.empty) return;
+        applyFormat(painter.marks, null)(v.state, v.dispatch);
+        if (!painter.sticky) setPainter(null);
+      }, 0);
+    };
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setPainter(null);
+    document.addEventListener("pointerup", up);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerup", up);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [painter]);
+
+  // AutoSave: write to the file on this device a couple of seconds after a change.
+  useEffect(() => {
+    localStorage.setItem("docs.autosave", autoSave ? "1" : "0");
+  }, [autoSave]);
+  useEffect(() => {
+    if (!autoSave || !dirty || !current.path) return;
+    const t = setTimeout(() => void doSave(), 2000);
+    return () => clearTimeout(t);
+  }, [autoSave, dirty, tick, current.path, doSave]);
+  const toggleAutoSave = () => {
+    if (!autoSave && !current.path) {
+      setInfo("AutoSave works once the document is saved on this device. Choose where to save it first.");
+      void doSave(true).then(() => setAutoSave(true));
+      return;
+    }
+    setAutoSave((a) => !a);
+  };
+
+  // Page X of Y, measured from the laid-out paragraphs.
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      const v = view.current;
+      if (!v) return;
+      const pgSet = current.docx.page;
+      const contentH = Math.max(100, (pgSet.heightTw - pgSet.marginTw.top - pgSet.marginTw.bottom) / 15) * zoom;
+      let pages = 1;
+      let start = 0;
+      let caretPage = 1;
+      const caretTop = (() => {
+        try {
+          return v.coordsAtPos(v.state.selection.head).top - v.dom.getBoundingClientRect().top;
+        } catch {
+          return 0;
+        }
+      })();
+      const kids = Array.from(v.dom.children) as HTMLElement[];
+      const top0 = v.dom.getBoundingClientRect().top;
+      for (const el of kids) {
+        const r = el.getBoundingClientRect();
+        const top = r.top - top0;
+        const bottom = r.bottom - top0;
+        if (bottom - start > contentH && top > start) {
+          pages++;
+          start = top;
+        }
+        if (caretTop >= top && caretTop <= bottom) caretPage = pages;
+        const br = el.querySelector(".w-page-break, [data-sect]");
+        if (br || el.hasAttribute("data-sect")) {
+          pages++;
+          start = bottom;
+        }
+      }
+      // A page break at the very end doesn't start a visible page in Word unless it has content; keep it simple.
+      setPageInfo((old) => (old.page === caretPage && old.pages === pages ? old : { page: Math.min(caretPage, pages), pages }));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [tick, zoom, current]);
   useEffect(() => {
     view.current?.dom.setAttribute("spellcheck", String(spell));
   }, [spell, current.docx]);
@@ -455,9 +603,265 @@ export function App() {
     </div>
   );
 
+  // ---- v4: Word desktop extras ------------------------------------------------------
+
+  const styleCss = current.docx.styles.paragraph.find((p) => p.id === styleId)?.css ?? {};
+  const defaultHp = Math.round(parseFloat(String(styleCss["font-size"] ?? "11pt")) * 2) || 22;
+  const spacing = paraSpacing(state);
+  const cols = columnInfo(current.docx.sectPr);
+  const landscape = pg.widthTw > pg.heightTw;
+  const textWidthTw = pg.widthTw - pg.marginTw.left - pg.marginTw.right;
+  const CASES: { mode: CaseMode; label: string }[] = [
+    { mode: "sentence", label: "Sentence case." },
+    { mode: "lower", label: "lowercase" },
+    { mode: "upper", label: "UPPERCASE" },
+    { mode: "title", label: "Capitalize Each Word" },
+    { mode: "toggle", label: "tOGGLE cASE" },
+  ];
+  const caseCycle = useRef(0);
+  const painterClip = useRef<readonly import("prosemirror-model").Mark[] | null>(null);
+  const moveParagraph = (dir: -1 | 1): Command => (st, d) => {
+    const { $from } = st.selection;
+    const depth = $from.depth;
+    if (depth < 1) return false;
+    const idx = $from.index(depth - 1);
+    const parent = $from.node(depth - 1);
+    const other = idx + dir;
+    if (other < 0 || other >= parent.childCount) return false;
+    if (d) {
+      const start = $from.before(depth);
+      const node = $from.node(depth);
+      const tr = st.tr.delete(start, start + node.nodeSize);
+      const sib = parent.child(other);
+      const insertAt = dir < 0 ? start - sib.nodeSize : start + sib.nodeSize;
+      tr.insert(insertAt, node);
+      const offset = st.selection.from - start;
+      tr.setSelection(TextSelection.create(tr.doc, insertAt + offset));
+      d(tr.scrollIntoView());
+    }
+    return true;
+  };
+  const clearPara: Command = setParaAttrs(() => ({ styleId: null, align: null, numId: null, ilvl: 0, pPr: [] }));
+  const hanging = (on: boolean): Command => setIndentPt("firstLine", on ? -36 : 0);
+  const focusSelect = (label: string) => (document.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement | null)?.focus();
+  actionsRef.current = {
+    subscript: K.sub.run,
+    superscript: K.sup.run,
+    growFont: () => run(growFont(1, defaultHp)),
+    shrinkFont: () => run(growFont(-1, defaultHp)),
+    growFont1: () => run(setMark(m.fontSize, { hp: (size ?? defaultHp) + 2 })),
+    shrinkFont1: () => run(setMark(m.fontSize, { hp: Math.max(2, (size ?? defaultHp) - 2) })),
+    cycleCase: () => {
+      const modes: CaseMode[] = ["upper", "lower", "sentence"];
+      run(changeCase(modes[caseCycle.current++ % 3]));
+    },
+    upperCase: () => run(changeCase("upper")),
+    clearChar: K.clear.run,
+    copyFormat: () => {
+      const st = view.current?.state;
+      if (st) painterClip.current = formatMarks(st);
+    },
+    pasteFormat: () => painterClip.current && run(applyFormat(painterClip.current, null)),
+    doubleUnderline: () => run(setMark(m.underline, has(m.underline) && state && activeMark(state, m.underline)?.attrs.val === "double" ? null : { val: "double", xml: null })),
+    single: () => run(setLineSpacing(1)),
+    double: () => run(setLineSpacing(2)),
+    onePointFive: () => run(setLineSpacing(1.5)),
+    spaceBefore: () => run(toggleSpace("before")),
+    indent: () => run(indentAny(1)),
+    outdent: () => run(indentAny(-1)),
+    hanging: () => run(hanging(true)),
+    unhanging: () => run(hanging(false)),
+    clearPara: () => run(clearPara),
+    normalStyle: () => run(setStyle(null)),
+    bullets: K.bullets.run,
+    showMarks: () => setShowMarks((v) => !v),
+    columnBreak: () => run(insertColumnBreak),
+    insertDate: () => run(insertText(dateFormats()[0])),
+    insertTime: () => run(insertText(dateFormats()[5])),
+    copyright: () => run(insertText("©")),
+    registered: () => run(insertText("®")),
+    trademark: () => run(insertText("™")),
+    ellipsis: () => run(insertText("…")),
+    emDash: () => run(insertText("—")),
+    moveUp: () => run(moveParagraph(-1)),
+    moveDown: () => run(moveParagraph(1)),
+    spelling: K.spell.run,
+    printLayout: () => setReadMode(false),
+    goTo: K.find.run,
+    help: () => setHelpOpen(true),
+    focusFont: () => focusSelect("Font"),
+    focusSize: () => focusSelect("Font size"),
+  };
+
+  const selectAll: Command = (st, d) => {
+    if (d) d(st.tr.setSelection(new AllSelection(st.doc)));
+    return true;
+  };
+  const selectParagraph: Command = (st, d) => {
+    const { $from, $to } = st.selection;
+    if (d) d(st.tr.setSelection(TextSelection.create(st.doc, $from.start(), $to.end())));
+    return true;
+  };
+  const fitWidth = () => {
+    const canvas = document.querySelector(".canvas") as HTMLElement | null;
+    if (!canvas) return;
+    const z = (canvas.clientWidth - 48) / (pg.widthTw / 15);
+    setZoom(Math.max(0.5, Math.min(3, Math.round(z * 100) / 100)));
+  };
+  const painterBtn = (
+    <RibbonButton
+      label="Format Painter"
+      icon="formatPainter"
+      pressed={!!painter}
+      title="Format Painter: click, then select text to copy the formatting to it. Double-click to keep it on."
+      onClick={(e) => {
+        const st = view.current?.state;
+        if (!st) return;
+        if (painter) setPainter(null);
+        else setPainter({ marks: formatMarks(st), sticky: e.detail >= 2 });
+      }}
+    />
+  );
+  const marginMenu: MenuEntry[] = MARGINS.map((mp) => ({
+    label: mp.name,
+    description: `Top ${mp.top / 1440}" · Left ${mp.left / 1440}"`,
+    checked: pg.marginTw.top === mp.top && pg.marginTw.left === mp.left && pg.marginTw.right === mp.right,
+    onClick: () => updateSection((sp) => setMargins(sp, mp)),
+  }));
+  const sizeMenu: MenuEntry[] = PAPER_SIZES.map((ps) => ({
+    label: ps.name,
+    description: ps.detail,
+    checked: Math.min(pg.widthTw, pg.heightTw) === ps.w && Math.max(pg.widthTw, pg.heightTw) === ps.h,
+    onClick: () => updateSection((sp) => setPageSize(sp, ps.w, ps.h)),
+  }));
+  const orientMenu: MenuEntry[] = [
+    { label: "Portrait", checked: !landscape, onClick: () => updateSection((sp) => setOrientation(sp, false)) },
+    { label: "Landscape", checked: landscape, onClick: () => updateSection((sp) => setOrientation(sp, true)) },
+  ];
+  const colMenu: MenuEntry[] = ([["one", "One"], ["two", "Two"], ["three", "Three"], ["left", "Left"], ["right", "Right"]] as [ColumnPreset, string][]).map(([k, label]) => ({
+    label,
+    checked: cols.preset === k,
+    onClick: () => updateSection((sp) => setColumns(sp, k, textWidthTw)),
+  }));
+  const breaksMenu: MenuEntry[] = [
+    { heading: "Page Breaks" },
+    { label: "Page", shortcut: "Ctrl+Enter", onClick: K.pageBreak.run },
+    { label: "Column", shortcut: "Ctrl+Shift+Enter", onClick: () => run(insertColumnBreak) },
+    { label: "Text Wrapping", shortcut: "Shift+Enter", onClick: K.lineBreak.run },
+    { heading: "Section Breaks" },
+    { label: "Next Page", onClick: () => run(insertSectionBreak("nextPage", () => current.docx.sectPr)) },
+    { label: "Continuous", onClick: () => run(insertSectionBreak("continuous", () => current.docx.sectPr)) },
+    { label: "Even Page", onClick: () => run(insertSectionBreak("evenPage", () => current.docx.sectPr)) },
+    { label: "Odd Page", onClick: () => run(insertSectionBreak("oddPage", () => current.docx.sectPr)) },
+  ];
+  const lineMenu: MenuEntry[] = [
+    ...LINE_SPACINGS.map((l) => ({ label: l.toFixed(l % 1 ? (l * 100) % 10 ? 2 : 1 : 1), checked: spacing.line !== null && Math.abs(spacing.line - l) < 0.01, onClick: () => run(setLineSpacing(l)) })),
+    "separator" as const,
+    { label: (spacing.before ?? 0) > 0 ? "Remove Space Before Paragraph" : "Add Space Before Paragraph", onClick: () => run(toggleSpace("before")) },
+    { label: (spacing.after ?? 0) > 0 ? "Remove Space After Paragraph" : "Add Space After Paragraph", onClick: () => run(toggleSpace("after")) },
+  ];
+  const borderMenu: MenuEntry[] = [
+    { label: "Bottom Border", onClick: () => run(setBorders("bottom")) },
+    { label: "Top Border", onClick: () => run(setBorders("top")) },
+    { label: "Left Border", onClick: () => run(setBorders("left")) },
+    { label: "Right Border", onClick: () => run(setBorders("right")) },
+    { label: "No Border", onClick: () => run(setBorders("none")) },
+    { label: "All Borders", onClick: () => run(setBorders("all")) },
+    { label: "Outside Borders", onClick: () => run(setBorders("outside")) },
+  ];
+  const listMenu: MenuEntry[] = [
+    { heading: "List Library" },
+    { label: "1.  a.  i.", description: "Numbered, Tab for the next level", onClick: K.numbering.run },
+    { label: "•  o  ▪", description: "Bulleted, Tab for the next level", onClick: K.bullets.run },
+    "separator" as const,
+    { label: "Change List Level: deeper", shortcut: "Tab", onClick: () => run(indentAny(1)) },
+    { label: "Change List Level: higher", shortcut: "Shift+Tab", onClick: () => run(indentAny(-1)) },
+  ];
+  const symbolMenu = (close: () => void) => (
+    <div className="docs-symbols">
+      <div className="os-menu-heading">Symbols</div>
+      <div className="docs-symbol-grid">
+        {SYMBOLS.map((c) => (
+          <button key={c} onClick={() => { close(); run(insertText(c)); }}>{c}</button>
+        ))}
+      </div>
+      <div className="os-menu-heading">Emoji</div>
+      <div className="docs-symbol-grid">
+        {EMOJI.map((c) => (
+          <button key={c} onClick={() => { close(); run(insertText(c)); }}>{c}</button>
+        ))}
+      </div>
+    </div>
+  );
+  const tablePicker = (close: () => void) => <TablePicker onPick={(r, c) => { close(); run(insertTable(r, c)); }} />;
+  const numInput = (label: string, value: number | null, onSet: (v: number) => void, unit = "pt") => (
+    <label className="docs-num">
+      <span>{label}</span>
+      <input
+        type="number"
+        step={unit === "pt" ? 6 : 0.1}
+        value={value === null ? "" : unit === "in" ? Math.round((value / 72) * 100) / 100 : value}
+        placeholder="0"
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          if (!Number.isFinite(v)) return;
+          onSet(unit === "in" ? v * 72 : v);
+        }}
+      />
+      <span className="docs-num-unit">{unit === "in" ? '"' : "pt"}</span>
+    </label>
+  );
+
+  const fontColorBtn = (
+    <RibbonButton
+      label="Font Color"
+      icon="fontColor"
+      iconOnly
+      split
+      swatch={lastColor}
+      title="Font Color"
+      onClick={() => run(setMark(m.color, { val: lastColor.slice(1).toUpperCase() }))}
+      menuContent={(close) => (
+        <ColorGrid
+          automaticLabel="Automatic"
+          onPick={(hex) => {
+            close();
+            if (hex) setLastColor(hex);
+            run(setMark(m.color, hex ? { val: hex.slice(1).toUpperCase() } : null));
+          }}
+        />
+      )}
+    />
+  );
+  const highlightBtn = (
+    <RibbonButton
+      label="Text Highlight Color"
+      icon="highlight"
+      iconOnly
+      split
+      swatch={HIGHLIGHT_CSS[lastHighlight]}
+      onClick={() => run(setMark(m.highlight, { val: lastHighlight }))}
+      menu={[
+        ...HIGHLIGHTS.map((h) => ({ label: h[0].toUpperCase() + h.slice(1).replace(/([A-Z])/g, " $1").toLowerCase(), onClick: () => { setLastHighlight(h); run(setMark(m.highlight, { val: h })); } })),
+        "separator" as const,
+        { label: "No Color", onClick: () => run(setMark(m.highlight, null)) },
+      ]}
+    />
+  );
   const ribbon = (
     <Ribbon
       onFile={() => setMenuOpen(true)}
+      tabRowEnd={
+        <RibbonButton
+          label={readMode ? "Viewing" : "Editing"}
+          icon={readMode ? "readingView" : "edit"}
+          title="Editing mode"
+          menu={[
+            { label: "Editing", description: "Edit the document", checked: !readMode, onClick: () => setReadMode(false) },
+            { label: "Viewing", description: "Read without changing anything", checked: readMode, onClick: () => setReadMode(true) },
+          ]}
+        />
+      }
       tabs={[
         {
           id: "home",
@@ -465,65 +869,77 @@ export function App() {
           content: (
             <>
               <RibbonGroup label="Clipboard">
-                <RibbonButton large icon="paste" label="Paste" onClick={() => void pasteFromClipboard()} />
-                <RibbonStack rows={2}>
+                <RibbonButton
+                  large
+                  split
+                  icon="paste"
+                  label="Paste"
+                  onClick={() => void pasteFromClipboard()}
+                  menu={[
+                    { label: "Keep Text Only", onClick: () => void pasteFromClipboard() },
+                    { label: "Paste Formatting", shortcut: "Ctrl+Shift+V", onClick: () => actionsRef.current.pasteFormat() },
+                  ]}
+                />
+                <RibbonStack rows={3}>
                   <RibbonButton icon="cut" label="Cut" onClick={() => clipboardCommand("cut")} />
                   <RibbonButton icon="copy" label="Copy" onClick={() => clipboardCommand("copy")} />
+                  {painterBtn}
                 </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Font">
-                <div className="docs-col">
-                  <div className="docs-row">{fontSelect("os-select docs-font")}{sizeSelect("os-select docs-size")}</div>
-                  <div className="docs-row">
-                    {[K.bold, K.italic, K.underline, K.strike, K.sub, K.sup].map((k) => rb(k, { iconOnly: true }))}
-                    <RibbonButton
-                      label="Font Color"
-                      icon="fontColor"
-                      iconOnly
-                      split
-                      swatch={lastColor}
-                      title="Font Color"
-                      onClick={() => run(setMark(m.color, { val: lastColor.slice(1).toUpperCase() }))}
-                      menuContent={(close) => (
-                        <ColorGrid
-                          automaticLabel="Automatic"
-                          onPick={(hex) => {
-                            close();
-                            if (hex) setLastColor(hex);
-                            run(setMark(m.color, hex ? { val: hex.slice(1).toUpperCase() } : null));
-                          }}
-                        />
-                      )}
-                    />
-                    <RibbonButton
-                      label="Text Highlight Color"
-                      icon="highlight"
-                      iconOnly
-                      split
-                      swatch={HIGHLIGHT_CSS[lastHighlight]}
-                      onClick={() => run(setMark(m.highlight, { val: lastHighlight }))}
-                      menu={[
-                        ...HIGHLIGHTS.map((h) => ({ label: h[0].toUpperCase() + h.slice(1).replace(/([A-Z])/g, " $1").toLowerCase(), onClick: () => { setLastHighlight(h); run(setMark(m.highlight, { val: h })); } })),
-                        "separator" as const,
-                        { label: "No Color", onClick: () => run(setMark(m.highlight, null)) },
-                      ]}
-                    />
+                <RibbonStack rows={2}>
+                  <RibbonRow>
+                    {fontSelect("os-select docs-font")}
+                    {sizeSelect("os-select docs-size")}
+                    <RibbonButton label="Grow Font" icon="grow" iconOnly title="Increase Font Size (Ctrl+Shift+>)" onClick={() => run(growFont(1, defaultHp))} />
+                    <RibbonButton label="Shrink Font" icon="shrink" iconOnly title="Decrease Font Size (Ctrl+Shift+<)" onClick={() => run(growFont(-1, defaultHp))} />
+                    <RibbonButton label="Change Case" icon="changeCase" iconOnly title="Change Case (Shift+F3)" menu={CASES.map((c) => ({ label: c.label, onClick: () => run(changeCase(c.mode)) }))} />
                     {rb(K.clear, { iconOnly: true })}
-                  </div>
-                </div>
+                  </RibbonRow>
+                  <RibbonRow>
+                    {[K.bold, K.italic, K.underline, K.strike, K.sub, K.sup].map((k) => rb(k, { iconOnly: true }))}
+                    {highlightBtn}
+                    {fontColorBtn}
+                  </RibbonRow>
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Paragraph">
-                <div className="docs-col">
-                  <div className="docs-row">{[K.bullets, K.numbering, K.outdent, K.indent].map((k) => rb(k, { iconOnly: true }))}</div>
-                  <div className="docs-row">{[K.left, K.center, K.right, K.justify].map((k) => rb(k, { iconOnly: true }))}</div>
-                </div>
+                <RibbonStack rows={2}>
+                  <RibbonRow>
+                    {[K.bullets, K.numbering].map((k) => rb(k, { iconOnly: true }))}
+                    <RibbonButton label="Multilevel List" icon="numbering" iconOnly title="Multilevel List" menu={listMenu} />
+                    <RibbonButton label="Decrease Indent" icon="outdent" iconOnly title="Decrease Indent (Ctrl+Shift+M)" onClick={() => run(indentAny(-1))} />
+                    <RibbonButton label="Increase Indent" icon="indent" iconOnly title="Increase Indent (Ctrl+M)" onClick={() => run(indentAny(1))} />
+                    <RibbonButton label="Sort" icon="sort" iconOnly title="Sort the selected paragraphs" menu={[
+                      { label: "Sort A to Z", onClick: () => { const v = view.current; if (v && !sortParagraphs(false)(v.state)) setInfo("Select two or more paragraphs to sort."); else run(sortParagraphs(false)); } },
+                      { label: "Sort Z to A", onClick: () => run(sortParagraphs(true)) },
+                    ]} />
+                    <RibbonButton label="Show/Hide ¶" icon={<span className="docs-pilcrow">¶</span>} iconOnly pressed={showMarks} title="Show/Hide ¶ (Ctrl+Shift+8)" onClick={() => setShowMarks((v) => !v)} />
+                  </RibbonRow>
+                  <RibbonRow>
+                    {[K.left, K.center, K.right, K.justify].map((k) => rb(k, { iconOnly: true }))}
+                    <RibbonButton label="Line and Paragraph Spacing" icon="lineSpacing" iconOnly menu={lineMenu} />
+                    <RibbonButton
+                      label="Shading"
+                      icon="fill"
+                      iconOnly
+                      swatch={spacing.shading && spacing.shading !== "auto" ? `#${spacing.shading}` : undefined}
+                      menuContent={(close) => <ColorGrid noneLabel="No Color" onPick={(hex) => { close(); run(setShading(hex)); }} />}
+                    />
+                    <RibbonButton label="Borders" icon="borders" iconOnly menu={borderMenu} />
+                  </RibbonRow>
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Styles">{styleGallery}</RibbonGroup>
               <RibbonGroup label="Editing">
-                <div className="docs-col">
+                <RibbonStack rows={3}>
                   {rb(K.find)}
                   {rb(K.replace)}
-                </div>
+                  <RibbonButton label="Select" icon="selectAll" menu={[
+                    { label: "Select All", shortcut: "Ctrl+A", onClick: () => run(selectAll) },
+                    { label: "Select Paragraph", onClick: () => run(selectParagraph) },
+                  ]} />
+                </RibbonStack>
               </RibbonGroup>
             </>
           ),
@@ -533,21 +949,75 @@ export function App() {
           label: "Insert",
           content: (
             <>
-              <RibbonGroup label="Pages">{rb(K.pageBreak, { large: true })}</RibbonGroup>
+              <RibbonGroup label="Pages">
+                {rb(K.pageBreak, { large: true })}
+              </RibbonGroup>
               <RibbonGroup label="Tables">
-                {rb(K.table, { large: true })}
-                <div className="docs-col">
-                  {rb(K.rowAdd)}
-                  {rb(K.colAdd)}
-                </div>
-                <div className="docs-col">
-                  {rb(K.rowDel)}
-                  {rb(K.colDel)}
-                </div>
+                <RibbonButton large label="Table" icon="table" menuContent={tablePicker} />
+                <RibbonStack rows={2}>
+                  <RibbonButton label="Rows" icon="insertRow" menu={[
+                    { label: "Insert Row Below", onClick: K.rowAdd.run },
+                    { label: "Insert Row Above", onClick: () => run(tableCommands.addRowBefore) },
+                    { label: "Delete Row", onClick: K.rowDel.run },
+                  ]} />
+                  <RibbonButton label="Columns" icon="insertColumn" menu={[
+                    { label: "Insert Column Right", onClick: K.colAdd.run },
+                    { label: "Insert Column Left", onClick: () => run(tableCommands.addColumnBefore) },
+                    { label: "Delete Column", onClick: K.colDel.run },
+                  ]} />
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Illustrations">{rb(K.picture, { large: true })}</RibbonGroup>
               <RibbonGroup label="Links">{rb(K.link, { large: true })}</RibbonGroup>
-              <RibbonGroup label="Text">{rb(K.lineBreak, { large: true })}</RibbonGroup>
+              <RibbonGroup label="Text">
+                <RibbonButton large label="Date & Time" icon={Icon.calendar} menu={dateFormats().map((f) => ({ label: f, onClick: () => run(insertText(f)) }))} />
+                {rb(K.lineBreak, { large: true })}
+              </RibbonGroup>
+              <RibbonGroup label="Symbols">
+                <RibbonButton large label="Symbol" icon="symbol" menuContent={symbolMenu} />
+              </RibbonGroup>
+            </>
+          ),
+        },
+        {
+          id: "design",
+          label: "Design",
+          content: (
+            <RibbonGroup label="Page Background">
+              <RibbonButton
+                large
+                label="Page Color"
+                icon="fill"
+                swatch={pageColor ? `#${pageColor}` : undefined}
+                menuContent={(close) => <ColorGrid noneLabel="No Color" onPick={(hex) => { close(); setPageColor(hex); }} />}
+              />
+            </RibbonGroup>
+          ),
+        },
+        {
+          id: "layout",
+          label: "Layout",
+          content: (
+            <>
+              <RibbonGroup label="Page Setup">
+                <RibbonButton large label="Margins" icon={Icon.margins} menu={marginMenu} />
+                <RibbonButton large label="Orientation" icon={Icon.orientation} menu={orientMenu} />
+                <RibbonButton large label="Size" icon={Icon.pageSize} menu={sizeMenu} />
+                <RibbonButton large label="Columns" icon={Icon.columns} menu={colMenu} />
+                <RibbonButton large label="Breaks" icon="pageBreak" menu={breaksMenu} />
+              </RibbonGroup>
+              <RibbonGroup label="Paragraph">
+                <RibbonStack rows={3}>
+                  <span className="docs-num-head">Indent</span>
+                  {numInput("Left", spacing.left, (v) => run(setIndentPt("left", v)), "in")}
+                  {numInput("Right", spacing.right, (v) => run(setIndentPt("right", v)), "in")}
+                </RibbonStack>
+                <RibbonStack rows={3}>
+                  <span className="docs-num-head">Spacing</span>
+                  {numInput("Before", spacing.before, (v) => run(setSpacingPt("before", v)))}
+                  {numInput("After", spacing.after, (v) => run(setSpacingPt("after", v)))}
+                </RibbonStack>
+              </RibbonGroup>
             </>
           ),
         },
@@ -568,28 +1038,50 @@ export function App() {
             <>
               <RibbonGroup label="Views">
                 {rb(K.read, { large: true })}
+                <RibbonButton large label="Print Layout" icon="edit" pressed={!readMode} onClick={() => setReadMode(false)} />
                 {rb(K.pages, { large: true })}
               </RibbonGroup>
+              <RibbonGroup label="Immersive">
+                <RibbonButton large label="Focus" icon="fit" pressed={focusMode} title="Focus: hide everything but the document (Esc to leave)" onClick={() => setFocusMode(true)} />
+              </RibbonGroup>
+              <RibbonGroup label="Show">
+                <RibbonStack rows={2}>
+                  <label className="docs-check"><input type="checkbox" checked={gridlines} onChange={(e) => setGridlines(e.target.checked)} /> Gridlines</label>
+                  <label className="docs-check"><input type="checkbox" checked={showMarks} onChange={(e) => setShowMarks(e.target.checked)} /> Formatting marks</label>
+                </RibbonStack>
+              </RibbonGroup>
               <RibbonGroup label="Zoom">
-                {rb(K.zoomOut, { large: true })}
+                <RibbonButton large label="Zoom" icon="zoom" menu={[50, 75, 100, 125, 150, 200].map((z) => ({ label: `${z}%`, checked: Math.round(zoom * 100) === z, onClick: () => setZoom(z / 100) }))} />
                 {rb(K.zoom100, { large: true })}
-                {rb(K.zoomIn, { large: true })}
+                <RibbonButton large label="Page Width" icon="fit" onClick={fitWidth} />
               </RibbonGroup>
             </>
+          ),
+        },
+        {
+          id: "help",
+          label: "Help",
+          content: (
+            <RibbonGroup label="Help">
+              <RibbonButton large label="Keyboard Shortcuts" icon="info" onClick={() => setHelpOpen(true)} />
+              <RibbonButton large label="Feature Plan" icon="info" onClick={() => setInfo("Docs is adding Word's desktop features in stages: v4 has the Home, Insert, Design, Layout and View tabs shown here; v5 adds References, comments, track changes, headers and footers, and PDF export.")} />
+            </RibbonGroup>
           ),
         },
       ]}
     />
   );
-
   const statusBar = (
     <>
+      <span>Page {pageInfo.page} of {pageInfo.pages}</span>
       <span>{state ? `${countWords(state).toLocaleString()} words` : ""}</span>
+      {painter && <span>Format Painter: select text to apply (Esc to stop)</span>}
       {current.docx.hasMacros && <span title="Macros are kept when you save">Contains macros (kept, not run)</span>}
     </>
   );
   const statusRight = (
     <>
+      <button className={"os-statusbtn" + (focusMode ? " on" : "")} title="Focus" aria-label="Focus" onClick={() => setFocusMode(true)}><UiIcon name="fit" size={14} /> Focus</button>
       <button className={"os-statusbtn" + (readMode ? " on" : "")} title="Read Mode" aria-label="Read mode" onClick={() => setReadMode((r) => !r)}><UiIcon name="readingView" size={14} /></button>
       <button className={"os-statusbtn" + (readMode ? "" : " on")} title="Print Layout (editing)" aria-label="Editing view" onClick={() => setReadMode(false)}><UiIcon name="edit" size={14} /></button>
       <button className="os-statusbtn" title="Page view" aria-label="Page view" onClick={showPages}><UiIcon name="pageView" size={14} /></button>
@@ -626,11 +1118,33 @@ export function App() {
               {colorSelect("docs-phone-select")}
               {highlightSelect("docs-phone-select")}
             </div>
+            <PhoneIconRow>
+              <PhoneIconBtn icon="grow" label="Grow Font" onClick={() => run(growFont(1, defaultHp))} />
+              <PhoneIconBtn icon="shrink" label="Shrink Font" onClick={() => run(growFont(-1, defaultHp))} />
+              <PhoneIconBtn icon="formatPainter" label="Format Painter" active={!!painter} onClick={() => { const st = view.current?.state; if (painter) setPainter(null); else if (st) setPainter({ marks: formatMarks(st), sticky: false }); }} />
+            </PhoneIconRow>
             {pc(K.clear)}
+            {CASES.map((c) => <PhoneCmd key={c.mode} icon="changeCase" label={c.label} onClick={() => run(changeCase(c.mode))} />)}
           </PhoneGroup>
           <PhoneGroup title="Paragraph">
-            <PhoneIconRow>{[K.bullets, K.numbering, K.outdent, K.indent].map(pi)}</PhoneIconRow>
+            <PhoneIconRow>
+              {[K.bullets, K.numbering].map(pi)}
+              <PhoneIconBtn icon="outdent" label="Decrease Indent" onClick={() => run(indentAny(-1))} />
+              <PhoneIconBtn icon="indent" label="Increase Indent" onClick={() => run(indentAny(1))} />
+              <PhoneIconBtn icon={<span className="docs-pilcrow">¶</span>} label="Show/Hide ¶" active={showMarks} onClick={() => setShowMarks((v) => !v)} />
+            </PhoneIconRow>
             <PhoneIconRow>{[K.left, K.center, K.right, K.justify].map(pi)}</PhoneIconRow>
+            <PhoneGroup title="Line spacing">
+              <PhoneIconRow>
+                {LINE_SPACINGS.map((l) => (
+                  <PhoneIconBtn key={l} icon={<span className="docs-ls">{l}</span>} label={`Line spacing ${l}`} active={spacing.line !== null && Math.abs(spacing.line - l) < 0.01} onClick={() => run(setLineSpacing(l))} />
+                ))}
+              </PhoneIconRow>
+            </PhoneGroup>
+            <PhoneCmd icon="borders" label="Bottom border" onClick={() => run(setBorders("bottom"))} />
+            <PhoneCmd icon="borders" label="Outside borders" onClick={() => run(setBorders("outside"))} />
+            <PhoneCmd icon="borders" label="No border" onClick={() => run(setBorders("none"))} />
+            <PhoneCmd icon="sort" label="Sort A to Z" onClick={() => run(sortParagraphs(false))} />
           </PhoneGroup>
           <PhoneGroup title="Styles">
             {styleOptions.slice(0, 8).map((s) => (
@@ -657,11 +1171,63 @@ export function App() {
             {pc(K.pageBreak)}
             {pc(K.lineBreak)}
           </PhoneGroup>
+          <PhoneGroup title="Symbols">
+            <div className="docs-symbol-grid">
+              {[...SYMBOLS.slice(0, 16), ...EMOJI.slice(0, 8)].map((c) => (
+                <button key={c} onPointerDown={(e) => e.preventDefault()} onClick={() => run(insertText(c))}>{c}</button>
+              ))}
+            </div>
+            <PhoneCmd icon={Icon.calendar} label="Date" detail={dateFormats()[0]} onClick={() => run(insertText(dateFormats()[0]))} />
+          </PhoneGroup>
           <PhoneGroup title="Table">
             {pc(K.rowAdd)}
             {pc(K.colAdd)}
             {pc(K.rowDel)}
             {pc(K.colDel)}
+          </PhoneGroup>
+        </>
+      ),
+    },
+    {
+      id: "design",
+      label: "Design",
+      content: (
+        <PhoneGroup title="Page Color">
+          <ColorGrid noneLabel="No Color" onPick={(hex) => setPageColor(hex)} />
+        </PhoneGroup>
+      ),
+    },
+    {
+      id: "layout",
+      label: "Layout",
+      content: (
+        <>
+          <PhoneGroup title="Margins">
+            {MARGINS.map((mp) => (
+              <PhoneCmd key={mp.name} icon={Icon.margins} label={mp.name} active={pg.marginTw.left === mp.left && pg.marginTw.top === mp.top} detail={pg.marginTw.left === mp.left && pg.marginTw.top === mp.top ? "✓" : undefined} onClick={() => updateSection((sp) => setMargins(sp, mp))} />
+            ))}
+          </PhoneGroup>
+          <PhoneGroup title="Orientation">
+            <PhoneCmd icon={Icon.orientation} label="Portrait" detail={!landscape ? "✓" : undefined} onClick={() => updateSection((sp) => setOrientation(sp, false))} />
+            <PhoneCmd icon={Icon.orientation} label="Landscape" detail={landscape ? "✓" : undefined} onClick={() => updateSection((sp) => setOrientation(sp, true))} />
+          </PhoneGroup>
+          <PhoneGroup title="Size">
+            {PAPER_SIZES.map((ps) => (
+              <PhoneCmd key={ps.name} icon={Icon.pageSize} label={ps.name} detail={Math.min(pg.widthTw, pg.heightTw) === ps.w && Math.max(pg.widthTw, pg.heightTw) === ps.h ? "✓" : ps.detail} onClick={() => updateSection((sp) => setPageSize(sp, ps.w, ps.h))} />
+            ))}
+          </PhoneGroup>
+          <PhoneGroup title="Columns">
+            <PhoneIconRow>
+              {([["one", "1"], ["two", "2"], ["three", "3"]] as [ColumnPreset, string][]).map(([k, l]) => (
+                <PhoneIconBtn key={k} icon={<span className="docs-ls">{l}</span>} label={`${l} column${l === "1" ? "" : "s"}`} active={cols.preset === k} onClick={() => updateSection((sp) => setColumns(sp, k, textWidthTw))} />
+              ))}
+            </PhoneIconRow>
+          </PhoneGroup>
+          <PhoneGroup title="Breaks">
+            {pc(K.pageBreak)}
+            <PhoneCmd icon="pageBreak" label="Column break" onClick={() => run(insertColumnBreak)} />
+            <PhoneCmd icon="pageBreak" label="Section break (next page)" onClick={() => run(insertSectionBreak("nextPage", () => current.docx.sectPr))} />
+            <PhoneCmd icon="pageBreak" label="Section break (continuous)" onClick={() => run(insertSectionBreak("continuous", () => current.docx.sectPr))} />
           </PhoneGroup>
         </>
       ),
@@ -758,7 +1324,11 @@ export function App() {
       )}
       {current.docx.hasMacros && <div className="notice">This document contains macros. They are kept when you save; running them is coming in a later version.</div>}
       <main className="canvas" onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
-        <div className="page" style={{ ...pageStyle, zoom }}>
+        <div
+          className={`page${showMarks ? " show-marks" : ""}${gridlines ? " gridlines" : ""}`}
+          style={{ ...pageStyle, zoom, background: pageColor ? `#${pageColor}` : undefined, ...(cols.num > 1 ? ({ "--cols": cols.num } as React.CSSProperties) : {}) }}
+          data-cols={cols.num > 1 ? cols.num : undefined}
+        >
           <div ref={mount} />
         </div>
       </main>
@@ -767,7 +1337,7 @@ export function App() {
   );
 
   return (
-    <div className={`app docs-app ${phone ? "phone" : ""}`} style={{ "--accent": ACCENT } as React.CSSProperties}>
+    <div className={`app docs-app ${phone ? "phone" : ""} ${focusMode ? "docs-focus" : ""}`} style={{ "--accent": ACCENT } as React.CSSProperties}>
       <style>{css}</style>
       {phone ? (
         <PhoneShell
@@ -793,6 +1363,15 @@ export function App() {
           dirty={dirty}
           saveState={dirty ? "Unsaved changes" : current.path ? "Saved to this PC" : undefined}
           quickAccess={[
+            {
+              icon: (
+                <span className={"docs-autosave" + (autoSave ? " on" : "")}>
+                  AutoSave <span className="docs-switch"><span /></span> {autoSave ? "On" : "Off"}
+                </span>
+              ),
+              label: autoSave ? "AutoSave is on: changes are saved to this device as you type" : "AutoSave is off",
+              onClick: toggleAutoSave,
+            },
             { icon: "save", label: "Save (Ctrl+S)", onClick: () => void doSave() },
             { icon: "undo", label: "Undo (Ctrl+Z)", onClick: () => run(undo), disabled: !state || !undoDepthOk(state, "undo") },
             { icon: "redo", label: "Redo (Ctrl+Y)", onClick: () => run(redo), disabled: !state || !undoDepthOk(state, "redo") },
@@ -805,6 +1384,32 @@ export function App() {
         >
           {documentArea}
         </AppShell>
+      )}
+      {focusMode && (
+        <button className="docs-focus-exit" onClick={() => setFocusMode(false)}>
+          Exit Focus (Esc)
+        </button>
+      )}
+      {helpOpen && (
+        <Dialog title="Keyboard shortcuts" onClose={() => setHelpOpen(false)} actions={[{ label: "Close", primary: true, onClick: () => setHelpOpen(false) }]}>
+          <div className="docs-shortcuts">
+            {WORD_SHORTCUTS.map((g) => (
+              <div key={g.group}>
+                <h3>{g.group}</h3>
+                <table>
+                  <tbody>
+                    {g.rows.map((r) => (
+                      <tr key={r.keys}>
+                        <td>{r.keys}</td>
+                        <td>{r.what}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
+        </Dialog>
       )}
       {linkDialog && (
         <LinkDialog
@@ -859,4 +1464,28 @@ function undoDepthOk(state: EditorState, which: "undo" | "redo"): boolean {
 function countWords(state: EditorState): number {
   const text = state.doc.textBetween(0, state.doc.content.size, " ", " ");
   return (text.match(/\S+/g) ?? []).length;
+}
+
+/** Insert > Table: hover a grid to pick the size, like Word. */
+function TablePicker({ onPick }: { onPick: (rows: number, cols: number) => void }) {
+  const [hover, setHover] = useState({ r: 0, c: 0 });
+  return (
+    <div className="docs-table-picker">
+      <div className="os-menu-heading">{hover.r ? `${hover.c}x${hover.r} Table` : "Insert Table"}</div>
+      <div className="docs-table-grid" onMouseLeave={() => setHover({ r: 0, c: 0 })}>
+        {Array.from({ length: 8 }, (_, r) =>
+          Array.from({ length: 10 }, (_, c) => (
+            <button
+              key={`${r}-${c}`}
+              aria-label={`${c + 1} by ${r + 1} table`}
+              className={r < hover.r && c < hover.c ? "on" : ""}
+              onMouseEnter={() => setHover({ r: r + 1, c: c + 1 })}
+              onFocus={() => setHover({ r: r + 1, c: c + 1 })}
+              onClick={() => onPick(r + 1, c + 1)}
+            />
+          )),
+        )}
+      </div>
+    </div>
+  );
 }

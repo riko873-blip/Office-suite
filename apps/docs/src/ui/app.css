@@ -157,3 +157,44 @@ body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; color: #
 .ProseMirror img.w-image.ProseMirror-selectednode { outline: 3px solid #1f5fb4; outline-offset: 1px; }
 .picbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: #f3f6fb; border-top: 1px solid #d6deec; overflow-x: auto; }
 .picbar-label { font-size: 13px; color: #1f5fb4; font-weight: 600; margin-right: 4px; white-space: nowrap; }
+
+/* ---- v4: Word desktop extras ---- */
+.os-qat-btn:has(.docs-autosave) { width: auto; padding: 0 6px; }
+.docs-autosave { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; white-space: nowrap; }
+.docs-switch { width: 26px; height: 14px; border-radius: 7px; border: 1px solid currentColor; position: relative; display: inline-block; }
+.docs-switch > span { position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; transition: left .15s; }
+.docs-autosave.on .docs-switch { background: var(--accent); border-color: var(--accent); }
+.docs-autosave.on .docs-switch > span { left: 14px; background: #fff; }
+.docs-pilcrow { font-size: 15px; font-weight: 600; line-height: 1; }
+.page.show-marks .ProseMirror p.w-p::after { content: "¶"; color: #6d8fb8; margin-left: 1px; }
+.page.show-marks .ProseMirror .w-tab { background: none; position: relative; }
+.page.show-marks .ProseMirror .w-tab::before { content: "→"; color: #6d8fb8; position: absolute; left: 2px; }
+.page.show-marks .ProseMirror br::before { content: "↵"; }
+.page.gridlines { background-image: linear-gradient(rgba(80,120,180,.14) 1px, transparent 1px), linear-gradient(90deg, rgba(80,120,180,.14) 1px, transparent 1px); background-size: 18px 18px; }
+.page[data-cols] .ProseMirror { column-count: var(--cols); column-gap: 0.5in; }
+.page .ProseMirror p[data-sect] { position: relative; margin-bottom: 18px; }
+.page .ProseMirror p[data-sect]::after { content: "Section Break (" attr(data-sect) ")"; display: block; border-top: 1px double #999; color: #777; font-size: 10px; text-align: center; margin-top: 6px; text-indent: 0; }
+.page .ProseMirror .w-opaque-br::after { content: "Column Break"; display: block; border-top: 1px dotted #999; color: #777; font-size: 10px; text-align: center; }
+.docs-focus .os-titlebar, .docs-focus .os-ribbon, .docs-focus .os-statusbar { display: none !important; }
+.docs-focus .canvas { background: #2b2b2b; }
+.docs-focus-exit { position: fixed; top: 10px; right: 14px; z-index: 50; border: 0; border-radius: 4px; padding: 6px 12px; background: rgba(255,255,255,.9); cursor: pointer; font: inherit; font-size: 12px; }
+.docs-table-picker { padding: 4px 8px 8px; }
+.docs-table-grid { display: grid; grid-template-columns: repeat(10, 18px); gap: 2px; }
+.docs-table-grid button { width: 18px; height: 18px; border: 1px solid #c8c8c8; background: #fff; padding: 0; cursor: pointer; }
+.docs-table-grid button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, #fff); }
+.docs-symbols { padding: 4px 8px 8px; width: 300px; }
+.docs-symbol-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; margin-bottom: 6px; }
+.docs-symbol-grid button { height: 30px; border: 1px solid #e1e1e1; background: #fff; font-size: 16px; cursor: pointer; border-radius: 3px; }
+.docs-symbol-grid button:hover { background: #eef3fb; border-color: var(--accent); }
+.docs-num-head { font-size: 11px; color: #555; font-weight: 600; }
+.docs-num { display: flex; align-items: center; gap: 4px; font-size: 11.5px; margin-right: 10px; }
+.docs-num > span:first-child { width: 42px; }
+.docs-num input { width: 56px; height: 22px; border: 1px solid #c8c8c8; border-radius: 3px; padding: 0 4px; font: inherit; font-size: 11.5px; }
+.docs-num-unit { color: #777; }
+.docs-check { display: flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+.docs-shortcuts { max-height: 60vh; overflow: auto; min-width: min(560px, 80vw); }
+.docs-shortcuts h3 { font-size: 13px; margin: 12px 0 4px; }
+.docs-shortcuts table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.docs-shortcuts td { padding: 3px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
+.docs-shortcuts td:first-child { white-space: nowrap; font-family: Consolas, monospace; color: #333; width: 45%; }
+.docs-ls { font-size: 13px; font-weight: 600; }

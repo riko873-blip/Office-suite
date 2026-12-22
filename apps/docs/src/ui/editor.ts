@@ -5,7 +5,7 @@ import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import type { Mark, MarkType, Node as PMNode } from "prosemirror-model";
 import { EditorState, Plugin, PluginKey, TextSelection, type Command, type Transaction } from "prosemirror-state";
-import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, goToNextCell, tableEditing } from "prosemirror-tables";
+import { addColumnAfter, addRowAfter, addRowBefore, addColumnBefore, deleteColumn, deleteRow, goToNextCell, tableEditing } from "prosemirror-tables";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { schema } from "../docx/schema";
 import { findPlugin } from "./find";
@@ -62,7 +62,7 @@ function listMarkers(getCtx: () => DocContext): Plugin {
 }
 
 /** Paragraphs touched by the selection. */
-function selectedParagraphs(state: EditorState): { node: PMNode; pos: number }[] {
+export function selectedParagraphs(state: EditorState): { node: PMNode; pos: number }[] {
   const out: { node: PMNode; pos: number }[] = [];
   const { from, to } = state.selection;
   state.doc.nodesBetween(from, to, (node, pos) => {
@@ -75,7 +75,7 @@ function selectedParagraphs(state: EditorState): { node: PMNode; pos: number }[]
   return out;
 }
 
-function setParaAttrs(fn: (p: PMNode) => Record<string, unknown> | null): Command {
+export function setParaAttrs(fn: (p: PMNode) => Record<string, unknown> | null): Command {
   return (state, dispatch) => {
     const paras = selectedParagraphs(state);
     if (!paras.length) return false;
@@ -191,7 +191,7 @@ export function insertTable(rows: number, cols: number): Command {
   };
 }
 
-export const tableCommands = { addRowAfter, addColumnAfter, deleteRow, deleteColumn };
+export const tableCommands = { addRowAfter, addRowBefore, addColumnAfter, addColumnBefore, deleteRow, deleteColumn };
 
 /** Enter on an empty list item ends the list (Word behaviour). */
 const exitEmptyList: Command = (state, dispatch) => {
