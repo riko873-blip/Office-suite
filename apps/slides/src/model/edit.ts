@@ -330,6 +330,30 @@ export function insertTextBox(doc: PptxDocument, slidePart: string, box: Box, te
   return out;
 }
 
+/** A new table with a filled header row, in the theme's accent colour (explicit cell fills, so every viewer shows the same thing). */
+export function insertTable(doc: PptxDocument, slidePart: string, rows: number, cols: number, box: Box): XElement {
+  const tree = spTreeOf(doc, slidePart);
+  const id = nextShapeId(doc.slideXml(slidePart));
+  const colW = Math.round(box.w / cols);
+  const rowH = Math.round(box.h / rows);
+  const cell = (r: number) => {
+    const fill = r === 0 ? `<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>` : `<a:solidFill><a:schemeClr val="accent1"><a:tint val="${r % 2 ? 20000 : 40000}"/></a:schemeClr></a:solidFill>`;
+    const end = r === 0
+      ? `<a:endParaRPr lang="en-US" sz="1800" b="1" dirty="0"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:endParaRPr>`
+      : `<a:endParaRPr lang="en-US" sz="1800" dirty="0"><a:solidFill><a:schemeClr val="dk1"/></a:solidFill></a:endParaRPr>`;
+    const ln = (tag: string) => `<a:${tag} w="12700"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:${tag}>`;
+    return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>${end}</a:p></a:txBody><a:tcPr>${ln("lnL")}${ln("lnR")}${ln("lnT")}${ln("lnB")}${fill}</a:tcPr></a:tc>`;
+  };
+  const grid = Array.from({ length: cols }, () => `<a:gridCol w="${colW}"/>`).join("");
+  const body = Array.from({ length: rows }, (_, r) => `<a:tr h="${rowH}">${Array.from({ length: cols }, () => cell(r)).join("")}</a:tr>`).join("");
+  const el = frag(`<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Table ${id - 1}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
+    `<p:xfrm><a:off x="${Math.round(box.x)}" y="${Math.round(box.y)}"/><a:ext cx="${colW * cols}" cy="${rowH * rows}"/></p:xfrm>` +
+    `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${grid}</a:tblGrid>${body}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`);
+  const out = adopt(tree, el);
+  doc.pkg.markDirty(slidePart);
+  return out;
+}
+
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp", svg: "image/svg+xml", webp: "image/webp" };
 
 export function insertPicture(doc: PptxDocument, slidePart: string, data: Uint8Array, ext: string, box: Box, name = "Picture"): XElement {

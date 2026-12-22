@@ -10,6 +10,15 @@ importers:
 
   apps/slides:
     dependencies:
+      '@betteroffice/fonts':
+        specifier: ^0.6.0
+        version: 0.6.0
+      '@betteroffice/pptx':
+        specifier: 0.7.1
+        version: 0.7.1
+      '@betteroffice/pptx-react':
+        specifier: 0.7.1
+        version: 0.7.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@office/ooxml':
         specifier: workspace:*
         version: link:../../packages/ooxml
@@ -191,6 +200,32 @@ packages:
   '@babel/types@7.29.20':
     resolution: {integrity: sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg==}
     engines: {node: '>=6.9.0'}
+
+  '@betteroffice/fonts-latin@0.6.0':
+    resolution: {integrity: sha512-UYjd2sZ7ntJLgkD8TPOxjZlzckBImEzl7gHzat+sbOpzveVVSrPyTCM5y9FUGYunQRqcrapdHHWMdHOh3DJcMg==}
+
+  '@betteroffice/fonts@0.6.0':
+    resolution: {integrity: sha512-BhSo1j8uvR8P8BRhzUVA6mdZVT0YlKeX1dgAvHlH9+5J26QEq/zQJcb3p1RdXY5MNO2edx5RBGK7WIxa3k5P5Q==}
+    peerDependencies:
+      '@betteroffice/fonts-cjk': ^0
+      '@betteroffice/fonts-intl': ^0
+    peerDependenciesMeta:
+      '@betteroffice/fonts-cjk':
+        optional: true
+      '@betteroffice/fonts-intl':
+        optional: true
+
+  '@betteroffice/pptx-i18n@0.7.1':
+    resolution: {integrity: sha512-yK40/Gi3Q8iEMS+RBTtAy3nEBEJeRqi8zcL1+scJKZErjsFx4MuwGUw93VTtXWCcEvGcT7FsFPRjn5U8g+dVkA==}
+
+  '@betteroffice/pptx-react@0.7.1':
+    resolution: {integrity: sha512-Eb54acE5YJkXFRxrrUVM4DwaIx3LPGDaRuVkTau5EiMR/Q+5IyW3NVko8O6+b184QtjXCvfNySQU/EzfBS4wOw==}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+      react-dom: ^18.0.0 || ^19.0.0
+
+  '@betteroffice/pptx@0.7.1':
+    resolution: {integrity: sha512-URWRz8+dL4GeuaRkCDX9ptbrZkChP/qFS6X/QjWCxFruA/Xz0eRMuO+/MPltg9Ey2vkqKL5ikN2LaMOb6t9XiQ==}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -1065,6 +1100,32 @@ snapshots:
     dependencies:
       '@babel/helper-string-parser': 7.29.20
       '@babel/helper-validator-identifier': 7.29.20
+
+  '@betteroffice/fonts-latin@0.6.0': {}
+
+  '@betteroffice/fonts@0.6.0':
+    dependencies:
+      '@betteroffice/fonts-latin': 0.6.0
+
+  '@betteroffice/pptx-i18n@0.7.1': {}
+
+  '@betteroffice/pptx-react@0.7.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@betteroffice/fonts': 0.6.0
+      '@betteroffice/pptx': 0.7.1
+      '@betteroffice/pptx-i18n': 0.7.1
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    transitivePeerDependencies:
+      - '@betteroffice/fonts-cjk'
+      - '@betteroffice/fonts-intl'
+
+  '@betteroffice/pptx@0.7.1':
+    dependencies:
+      '@betteroffice/fonts': 0.6.0
+    transitivePeerDependencies:
+      - '@betteroffice/fonts-cjk'
+      - '@betteroffice/fonts-intl'
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true

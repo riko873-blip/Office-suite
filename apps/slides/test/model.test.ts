@@ -146,3 +146,19 @@ describe("blank presentation", () => {
     writeFileSync("/tmp/slides-out/blank.pptx", await doc.pkg.save());
   });
 });
+
+describe("changes the slide engine has no command for", () => {
+  it("inserts a table and hides a slide, and both survive a save", async () => {
+    const doc = await PptxDocument.load(sample());
+    const part = doc.slides[0].part;
+    edit.insertTable(doc, part, 3, 4, { x: 914400, y: 914400, w: 8 * 914400, h: 3 * 457200 });
+    edit.setSlideHidden(doc, part, true);
+    const again = await PptxDocument.load(await doc.pkg.save());
+    const s = buildScene(again, again.slides[0].part);
+    const table = s.shapes.find((x) => x.kind === "table")!;
+    expect(table).toBeTruthy();
+    expect(table.table!.rows).toHaveLength(3);
+    expect(table.table!.rows[0].cells).toHaveLength(4);
+    expect(again.slideXml(again.slides[0].part).getAttribute("show")).toBe("0");
+  });
+});
