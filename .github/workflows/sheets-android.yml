@@ -3,10 +3,10 @@ name: Sheets (Android APK)
 on:
   push:
     branches: [main]
-    paths: ["apps/sheets/**", "packages/sheets/**", "packages/vba/**", "packages/numfmt/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/sheets-android.yml"]
+    paths: ["apps/sheets/**", "packages/sheets/**", "packages/vba/**", "packages/numfmt/**", "packages/formula/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/sheets-android.yml"]
     tags: ["sheets-v*"]
   pull_request:
-    paths: ["apps/sheets/**", "packages/sheets/**", "packages/vba/**", "packages/numfmt/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/sheets-android.yml"]
+    paths: ["apps/sheets/**", "packages/sheets/**", "packages/vba/**", "packages/numfmt/**", "packages/formula/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/sheets-android.yml"]
   workflow_dispatch:
 
 permissions:

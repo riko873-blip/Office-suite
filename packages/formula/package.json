@@ -1,0 +1,24 @@
+{
+  "name": "@office/formula",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "build:wasm": "cd engine && cargo build --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir ../pkg --out-name calc target/wasm32-unknown-unknown/release/office_formula.wasm",
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@office/sheets": "workspace:*"
+  },
+  "devDependencies": {
+    "@office/ooxml": "workspace:*",
+    "@office/vba": "workspace:*",
+    "@types/node": "^22.10.0",
+    "@xmldom/xmldom": "^0.9.8",
+    "typescript": "^5.6.0",
+    "vitest": "^3.2.4"
+  }
+}

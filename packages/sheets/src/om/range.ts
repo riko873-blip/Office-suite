@@ -4,7 +4,7 @@ import {
   Missing, VbArray, VbDate, VbErrorValue, VbNull, VbaError, deref, isNumericString, isVbObject, parseDateString,
   parseNumberString, toBool, toLong, toNumber, toStr, type Value,
 } from "@office/vba";
-import { cellKey, contains, formatRange, intersects, keyCol, keyRow, lettersToCol, MAX_COLS, MAX_ROWS, parseRange, quoteSheet, splitSheetRef, type RangeRef } from "../address";
+import { cellKey, contains, formatCell, formatRange, intersects, keyCol, keyRow, lettersToCol, MAX_COLS, MAX_ROWS, parseRange, quoteSheet, splitSheetRef, type RangeRef } from "../address";
 import { CellError, pointsToWidth, widthToPoints, Worksheet, type DataValidation, type ErrorCode } from "../model";
 import { clearRange, shiftAxis, shiftBlock } from "../ops";
 import { colorFromVba, colorToVba, INDEXED_COLORS, type BorderEdge, type BorderStyle, type Font, type Style } from "../styles";
@@ -21,7 +21,8 @@ const H_ALIGN_R = invert(H_ALIGN), V_ALIGN_R = invert(V_ALIGN);
 
 /** Convert a stored cell value to what VBA's .Value returns. */
 export function cellToVba(ws: Worksheet, row: number, col: number, value2 = false): Value {
-  const c = ws.getCell(row, col);
+  let c = ws.getCell(row, col);
+  if (c?.f && ws.workbook.calc) { ws.workbook.recalc(); c = ws.getCell(row, col); }
   if (!c || c.v === undefined) return undefined;
   const v = c.v;
   if (v instanceof CellError) return errValue(v.code);
@@ -38,7 +39,9 @@ export function vbaToCell(ws: Worksheet, row: number, col: number, v: Value): vo
   const wb = ws.workbook;
   const c = ws.ensureCell(row, col);
   c.f = undefined;
+  c.fa = undefined;
   c.rich = undefined;
+  wb.noteCell(ws, row, col);
   if (v === undefined || v === VbNull || v === Missing) { c.v = undefined; wb.markDirty(ws); return; }
   if (v instanceof VbDate) {
     c.v = v.serial;
@@ -51,13 +54,23 @@ export function vbaToCell(ws: Worksheet, row: number, col: number, v: Value): vo
   else if (v instanceof VbErrorValue) c.v = new CellError((ERR_BY_NUM[v.code] ?? "#N/A") as ErrorCode);
   else if (typeof v === "string") {
     const fmt = wb.styles.get(c.s).numFmt;
-    if (v.startsWith("=") && v.length > 1) { c.f = v.slice(1); c.v = undefined; wb.onFormula?.(ws, row, col); }
+    if (v.startsWith("=") && v.length > 1) { c.f = v.slice(1); c.v = undefined; wb.formulaEntered(ws, row, col); wb.noteCell(ws, row, col); }
     else if (v.startsWith("'")) c.v = v.slice(1);
     else if (fmt === "@" || v === "") c.v = v;
     else c.v = parseInput(v, (f) => { c.s = wb.styles.derive(c.s, (s) => ({ ...s, numFmt: f })); }, fmt);
   } else if (isVbObject(v)) throw new VbaError(13);
   else c.v = toStr(v);
   wb.markDirty(ws);
+}
+
+/** Mark a formula cell as a dynamic-array formula (as typed in Excel 365): its result may spill. */
+export function setDynamic(ws: Worksheet, row: number, col: number): void {
+  const c = ws.getCell(row, col);
+  if (c?.f && !c.fa) {
+    c.fa = formatCell(row, col);
+    ws.workbook.noteCell(ws, row, col);
+    ws.workbook.markDirty(ws);
+  }
 }
 
 /** Excel's interpretation of typed text: numbers, percentages, dates, booleans. */
@@ -86,7 +99,8 @@ export function parseInput(s: string, setFormat: (f: string) => void, currentFmt
 
 /** The text a cell displays (Range.Text). */
 export function cellText(ws: Worksheet, row: number, col: number): string {
-  const c = ws.getCell(row, col);
+  let c = ws.getCell(row, col);
+  if (c?.f && ws.workbook.calc) { ws.workbook.recalc(); c = ws.getCell(row, col); }
   if (!c || c.v === undefined) return "";
   if (c.v instanceof CellError) return c.v.code;
   const fmt = ws.workbook.styles.get(c.s).numFmt;
@@ -680,7 +694,8 @@ export class RangeObj extends Obj {
         this.setValue(v); return true;
       case "formula": case "formulalocal": case "formula2": case "formular1c1": {
         const s = toStr(deref(v));
-        for (const [r, c] of this.cellsIn()) vbaToCell(this.ws, r, c, s);
+        // Formula2 is the dynamic-array formula: its result may spill.
+        for (const [r, c] of this.cellsIn()) { vbaToCell(this.ws, r, c, s); if (k === "formula2") setDynamic(this.ws, r, c); }
         return true;
       }
       case "numberformat": case "numberformatlocal": { const f = toStr(v); this.applyStyle((s) => ({ ...s, numFmt: f })); return true; }

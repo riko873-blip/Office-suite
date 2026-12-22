@@ -1,6 +1,7 @@
 /** Structural edits on a Worksheet: insert/delete rows and columns, clear, copy. */
 import { cellKey, keyCol, keyRow, MAX_COLS, MAX_ROWS, type RangeRef } from "./address";
 import { Worksheet, type Cell, type ColInfo, type RowInfo } from "./model";
+import { adjustFormulaForShift } from "./formula-text";
 
 type Axis = "row" | "col";
 
@@ -51,6 +52,13 @@ export function shiftAxis(ws: Worksheet, axis: Axis, at: number, count: number):
   ws.merges = ws.merges.map((m) => shiftRange(m, axis, at, count)).filter((m): m is RangeRef => !!m && (m.r1 !== m.r2 || m.c1 !== m.c2));
   for (const v of ws.validations) v.ranges = v.ranges.map((r) => shiftRange(r, axis, at, count)).filter((r): r is RangeRef => !!r);
   ws.validations = ws.validations.filter((v) => v.ranges.length);
+  // Formulas anywhere in the workbook follow the moved cells, as in Excel.
+  for (const other of ws.workbook.sheets) {
+    for (const c of other.cells.values()) {
+      if (c.f) c.f = adjustFormulaForShift(c.f, other.name, ws.name, axis, at, count);
+    }
+    other !== ws && ws.workbook.markDirty(other);
+  }
   ws.workbook.markDirty(ws);
 }
 

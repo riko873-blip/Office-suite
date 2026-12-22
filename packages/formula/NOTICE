@@ -1,0 +1,14 @@
+This package compiles the BetterOffice formula engine to WebAssembly.
+
+BetterOffice
+Copyright 2026 Elia Hilse, The OpenOOXML Project
+
+Crates used unmodified from crates.io:
+  betteroffice-xlsx-calc 0.7.1
+  betteroffice-xlsx-model 0.7.1
+Licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). Source:
+https://github.com/openooxml/betteroffice
+
+pkg/calc_bg.wasm and pkg/calc.js are build output of engine/ (see
+"pnpm --filter @office/formula build:wasm"); they include that code.

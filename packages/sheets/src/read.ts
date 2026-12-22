@@ -1,6 +1,7 @@
 import { OpcPackage, childElements, serializeXml } from "@office/ooxml";
 import { BUILTIN_FORMATS } from "@office/numfmt";
-import { cellKey, lettersToCol, parseRange, type RangeRef } from "./address";
+import { cellKey, formatCell, keyCol, keyRow, lettersToCol, parseRange, type RangeRef } from "./address";
+import { fromFileFormula, shiftFormula } from "./formula-text";
 import { CellError, Workbook, Worksheet, type Cell, type DataValidation, type ErrorCode, type SheetState } from "./model";
 import { DEFAULT_FONT, type Alignment, type Border, type BorderEdge, type Color, type Fill, type Font, type Style } from "./styles";
 
@@ -239,6 +240,7 @@ function readSheet(pkg: OpcPackage, path: string, ws: Worksheet, sst: string[], 
     for (let k = min; k <= max; k++) ws.cols.set(k, { ...info });
   }
   const data = kid(root, "sheetData");
+  const sharedMasters = new Map<string, { row: number; col: number; text: string }>();
   if (data) {
     let rowNum = 0;
     for (const r of kids(data, "row")) {
@@ -280,13 +282,26 @@ function readSheet(pkg: OpcPackage, path: string, ws: Worksheet, sst: string[], 
         }
         if (fEl) {
           const ft = attr(fEl, "t");
-          if (ft === "shared" && !textOf(fEl)) {
-            // Shared formula follower: expanded after load by the formula engine; keep the value.
+          const text = textOf(fEl);
+          if (ft === "shared" && !text) {
+            // Shared formula follower: expanded from its master below.
             cell.f = `\u0000shared:${attr(fEl, "si")}`;
-          } else if (textOf(fEl)) cell.f = textOf(fEl);
+          } else if (text) {
+            cell.f = fromFileFormula(text);
+            if (ft === "shared") sharedMasters.set(attr(fEl, "si") ?? "", { row: rowNum, col, text: cell.f });
+            if (ft === "array") cell.fa = attr(fEl, "ref") ?? formatCell(rowNum, col);
+          }
         }
         ws.cells.set(cellKey(rowNum, col), cell);
       }
+    }
+  }
+  // Expand shared formulas: each follower is its master moved by the offset.
+  if (sharedMasters.size) {
+    for (const [k, c] of ws.cells) {
+      if (!c.f?.startsWith("\u0000shared:")) continue;
+      const m = sharedMasters.get(c.f.slice(8));
+      c.f = m ? shiftFormula(m.text, keyRow(k) - m.row, keyCol(k) - m.col) : undefined;
     }
   }
   for (const m of kids(kid(root, "mergeCells") ?? root, "mergeCell")) {
@@ -416,5 +431,7 @@ export function readXlsx(bytes: Uint8Array, fileName = "Book1.xlsx"): Workbook {
       }
     }
   }
+  // Formulas keep their cached results until something changes.
+  if (wb.hasFormulas()) wb.attachCalc();
   return wb;
 }

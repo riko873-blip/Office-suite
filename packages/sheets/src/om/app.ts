@@ -1,11 +1,11 @@
 import { Missing, VbArray, VbaError, VbDate, deref, isVbObject, toBool, toLong, toNumber, toStr, type Value, type VbaHost, type VbObject } from "@office/vba";
 import { contains, formatRange, lettersToCol, MAX_COLS, MAX_ROWS, parseRange, quoteSheet, splitSheetRef, type RangeRef } from "../address";
-import { Workbook, Worksheet, type DefinedName, type Shape } from "../model";
+import { CellError, Workbook, Worksheet, type CellValue, type DefinedName, type Shape } from "../model";
 import { copySheetInto } from "../ops";
 import { readXlsx } from "../read";
 import { writeXlsx } from "../write";
 import { colorFromVba, colorToVba } from "../styles";
-import { Args, NOPE, Obj, type Got } from "./base";
+import { Args, NOPE, Obj, errValue, type Got } from "./base";
 import { SHAPE_GEOMETRY, XL } from "./constants";
 import { RangeObj, cellToVba } from "./range";
 import { worksheetFunction } from "./wsfunc";
@@ -279,7 +279,7 @@ export class ExcelApp extends Obj implements VbaHost {
       }
       case "wait": case "ontime": case "volatile": case "doevents": case "goto": case "sendkeys": return true;
       case "international": return toLong(a.val(0)) === 1 ? 1 : 0;
-      case "evaluate": return this.evaluate?.(toStr(a.val(0)), ws);
+      case "evaluate": return this.evaluateExpr(toStr(a.val(0)), ws);
       case "caller": return this.caller ?? undefined;
       case "quit": return undefined;
       case "filedialog": throw new VbaError(1004, "Application.FileDialog is not supported yet");
@@ -302,6 +302,26 @@ export class ExcelApp extends Obj implements VbaHost {
   /** Set by the session: runs another macro by name (Application.Run, OnAction). */
   runMacro?: (name: string, args: Value[]) => Value;
   evaluate?: (expr: string, ws: Worksheet) => Value;
+
+  /** Application.Evaluate / [A1] : a range address gives a Range, anything else goes to the formula engine. */
+  evaluateExpr(expr: string, ws: Worksheet): Value {
+    if (this.evaluate) return this.evaluate(expr, ws);
+    const t = expr.trim().replace(/^=/, "");
+    const { sheet, ref } = splitSheetRef(t);
+    const target = sheet ? ws.workbook.sheet(sheet) : ws;
+    if (target && parseRange(ref)) return this.resolveRange(target, new Args([t]));
+    const wb = ws.workbook;
+    if (!wb.attachCalc()) throw new VbaError(1004, "Formulas aren't available");
+    wb.recalc();
+    const v = wb.calc!.evaluate(ws, t);
+    const one = (x: CellValue): Value => (x instanceof CellError ? errValue(x.code) : x);
+    if (Array.isArray(v)) {
+      const arr = VbArray.create([[1, v.length], [1, v[0]?.length ?? 0]], "Variant", () => undefined);
+      v.forEach((row, i) => row.forEach((x, j) => arr.put([i + 1, j + 1], one(x))));
+      return arr;
+    }
+    return one(v);
+  }
   caller?: Value;
 
   workbooksObj(): VbObject {

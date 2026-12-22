@@ -5,13 +5,14 @@ import {
 } from "@office/ui";
 import {
   Workbook, WorkbookSession, cellKey, cellText, clearRange, formatRange, keyCol, keyRow, parseRange,
-  pointsToWidth, shiftAxis, vbaToCell, writeXlsx, MAX_COLS, MAX_ROWS,
+  pointsToWidth, setDynamic, shiftAxis, shiftFormula, vbaToCell, writeXlsx, MAX_COLS, MAX_ROWS,
   type Cell, type MacroResult, type RangeRef, type Shape, type Style, type Worksheet,
 } from "@office/sheets";
 import { Grid, editTextOf, expandMerges, type EditState, type GridHandle } from "../grid/Grid";
 import { buildGeometry, PT_TO_PX } from "../grid/geometry";
 import type { SelectionState } from "../grid/paint";
 import { makeServices } from "../host";
+import { FUNCTION_NAMES } from "./functions";
 import { confirmDiscard, isTauri, openPath, pickAndOpen, saveBytes, startupFile } from "./files";
 
 const ACCENT = "#1a7f4b";
@@ -92,7 +93,11 @@ export function App() {
   );
   const [doc, setDoc] = useState<Doc>(() => blankDoc(services));
   const [version, setVersion] = useState(0);
-  const bump = useCallback(() => setVersion((v) => v + 1), []);
+  // Every repaint first brings formula results up to date (a no-op when nothing changed).
+  const bump = useCallback(() => {
+    docRef.current?.session.workbook.recalc();
+    setVersion((v) => v + 1);
+  }, []);
   const wb = doc.session.workbook;
   const ws = wb.sheets[wb.activeSheet] ?? wb.sheets[0];
   const [sel, setSelState] = useState<SelectionState>(() => selectionOf(doc, ws));
@@ -315,6 +320,8 @@ export function App() {
       const target = { r1: e.row, c1: e.col, r2: e.row, c2: e.col };
       pushUndo(snapshot(sheet, [target]));
       vbaToCell(sheet, e.row, e.col, e.text);
+      // Typed formulas are dynamic-array formulas, as in Excel 365.
+      if (e.text.startsWith("=")) setDynamic(sheet, e.row, e.col);
       sheet.compact?.();
       bump();
       if (d.macrosEnabled) {
@@ -416,6 +423,39 @@ export function App() {
     bump();
   };
 
+  const insertFunction = () =>
+    setDialog(
+      <FunctionPicker
+        onClose={() => setDialog(null)}
+        onPick={(name) => {
+          setDialog(null);
+          const e = editRef.current;
+          const a = selRef.current.active;
+          const base = e ? e.text : "=";
+          setEdit({ row: e?.row ?? a.row, col: e?.col ?? a.col, text: `${base === "" ? "=" : base}${name}(`, where: phone ? "bar" : "cell" });
+        }}
+      />,
+    );
+
+  /** Σ AutoSum: sum the numbers above (or to the left of) the active cell. */
+  const autoSum = () => {
+    const { row, col } = selRef.current.active;
+    const isNum = (r: number, c: number) => typeof ws.getCell(r, c)?.v === "number";
+    let r1 = row - 1;
+    while (r1 >= 1 && !isNum(r1, col) && row - r1 < 3) r1--;
+    let ref = "";
+    if (r1 >= 1 && isNum(r1, col)) {
+      let top = r1;
+      while (top > 1 && isNum(top - 1, col)) top--;
+      ref = formatRange({ r1: top, c1: col, r2: r1, c2: col });
+    } else if (col > 1 && isNum(row, col - 1)) {
+      let left = col - 1;
+      while (left > 1 && isNum(row, left - 1)) left--;
+      ref = formatRange({ r1: row, c1: left, r2: row, c2: col - 1 });
+    }
+    setEdit({ row, col, text: `=SUM(${ref})`, where: "cell" });
+  };
+
   const insertDelete = (axis: "row" | "col", del: boolean) => {
     const a = selRef.current.areas[selRef.current.areas.length - 1];
     const at = axis === "row" ? a.r1 : a.c1;
@@ -514,7 +554,13 @@ export function App() {
       for (let r = 0; r <= h; r++) for (let cc = 0; cc <= w; cc++) {
         const src = c.cells.get(cellKey(r, cc + 1));
         const k = cellKey(at.row + r, at.col + cc);
-        if (src) ws.cells.set(k, { ...structuredClone(src), s: sameBook ? src.s : 0 });
+        if (src) {
+          const copy = { ...structuredClone(src), s: sameBook ? src.s : 0 };
+          // Copied formulas move their relative references; cut formulas don't.
+          if (copy.f && !c.cut) copy.f = shiftFormula(copy.f, at.row - c.area.r1, at.col - c.area.c1);
+          if (copy.fa) copy.fa = formatRange({ r1: at.row + r, c1: at.col + cc, r2: at.row + r, c2: at.col + cc });
+          ws.cells.set(k, copy);
+        }
         else ws.cells.delete(k);
       }
       if (c.cut) clip.current = null;
@@ -904,6 +950,8 @@ export function App() {
               <PhoneCmd icon="▭" label="Outside borders" onClick={() => setBorders("outline")} />
               <PhoneCmd icon="⊟" label="No borders" onClick={() => setBorders("none")} />
               <PhoneCmd icon="⇔" label="Merge & center" onClick={toggleMerge} />
+              <PhoneCmd icon="Σ" label="AutoSum" onClick={autoSum} />
+              <PhoneCmd icon="ƒx" label="Insert function" onClick={insertFunction} />
               <PhoneCmd icon="⌫" label="Clear contents" onClick={clearSelection} />
             </PhoneGroup>
           </>
@@ -1013,6 +1061,8 @@ export function App() {
               <RibbonGroup label="Editing">
                 <RibbonButton icon="↶" label="Undo" onClick={doUndo} disabled={!undo.current.length} />
                 <RibbonButton icon="↷" label="Redo" onClick={doRedo} disabled={!redo.current.length} />
+                <RibbonButton icon="Σ" label="AutoSum" onClick={autoSum} />
+                <RibbonButton icon="ƒx" label="Insert function" onClick={insertFunction} />
                 <RibbonButton icon="⌫" label="Clear" onClick={clearSelection} />
               </RibbonGroup>
             </>
@@ -1114,6 +1164,20 @@ function MacrosDialog({ list, onRun, onClose, enabled }: { list: { module: strin
           })}
         </div>
       )}
+    </Dialog>
+  );
+}
+
+function FunctionPicker({ onPick, onClose }: { onPick(name: string): void; onClose(): void }) {
+  const [q, setQ] = useState("");
+  const list = FUNCTION_NAMES.filter((n) => n.includes(q.trim().toUpperCase())).slice(0, 300);
+  return (
+    <Dialog title="Insert function" onClose={onClose} actions={[{ label: "Cancel", onClick: onClose }]}>
+      <input className="os-input fn-search" autoFocus placeholder="Search functions" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && list[0]) onPick(list[0]); }} />
+      <div className="macro-list fn-list">
+        {list.map((n) => <div key={n} className="macro-item" onClick={() => onPick(n)}>{n}</div>)}
+        {list.length === 0 && <div className="muted pad">No function matches.</div>}
+      </div>
     </Dialog>
   );
 }
