@@ -189,6 +189,27 @@ const marks: Record<string, MarkSpec> = {
     attrs: { val: {} },
     toDOM: (m) => ["span", { style: `background-color:${HIGHLIGHT_CSS[m.attrs.val] ?? "yellow"}` }, 0],
   },
+  /** Tracked insertion (<w:ins>). */
+  insertion: {
+    attrs: { id: { default: null }, author: { default: "" }, date: { default: null } },
+    inclusive: false,
+    excludes: "insertion deletion",
+    toDOM: (m) => ["ins", { class: "w-ins", title: `Inserted by ${m.attrs.author || "unknown"}${m.attrs.date ? ", " + new Date(m.attrs.date).toLocaleString() : ""}`, "data-author": m.attrs.author }, 0],
+  },
+  /** Tracked deletion (<w:del>); the text stays in the document until accepted. */
+  deletion: {
+    attrs: { id: { default: null }, author: { default: "" }, date: { default: null } },
+    inclusive: false,
+    excludes: "insertion deletion",
+    toDOM: (m) => ["del", { class: "w-del", title: `Deleted by ${m.attrs.author || "unknown"}${m.attrs.date ? ", " + new Date(m.attrs.date).toLocaleString() : ""}`, "data-author": m.attrs.author }, 0],
+  },
+  /** A comment's range; several comments can overlap. */
+  comment: {
+    attrs: { id: {} },
+    inclusive: false,
+    excludes: "",
+    toDOM: (m) => ["span", { class: "w-comment", "data-comment": String(m.attrs.id) }, 0],
+  },
   /** Run properties we don't edit, kept verbatim. */
   rPrExtra: {
     attrs: { items: { default: [] as PropList } },

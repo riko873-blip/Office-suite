@@ -3,6 +3,9 @@ import type { Mark, Node as PMNode } from "prosemirror-model";
 import type { DocxDocument } from "./import";
 import { allocateNewLists, NEW_BULLET, NEW_DECIMAL } from "./numbering";
 import type { PropList } from "./schema";
+import { writeComments } from "./comments";
+import { writeNotes } from "./notes";
+import type { HeaderFooterPart } from "./import";
 import { EMU_PER_PX, getPicture, resizeDrawingXml, writeNewPicture } from "./pictures";
 
 // Child order required by the WordprocessingML schema. Word refuses files
@@ -51,6 +54,15 @@ interface ExportCtx {
   listIds: Record<string, string>;
   docPrSeq?: number;
   textWidthTw: number;
+  /** Running index of inline nodes in document order (matches commentBounds). */
+  inlineIdx: number;
+  commentStarts: Map<number, string[]>;
+  commentEnds: Map<number, string[]>;
+  usedComments: Set<string>;
+  /** Next w:id for <w:ins>/<w:del>. */
+  revId: number;
+  /** Part being written (document.xml, or a header/footer), for relationships. */
+  partPath: string;
 }
 
 /**
@@ -75,12 +87,21 @@ export function exportDocx(d: DocxDocument, doc: PMNode): Uint8Array {
     pkg,
     listIds,
     textWidthTw: d.page.widthTw - d.page.marginTw.left - d.page.marginTw.right,
+    inlineIdx: 0,
+    commentStarts: new Map(),
+    commentEnds: new Map(),
+    usedComments: new Set(),
+    revId: 9000,
+    partPath: mainPath,
   };
+  commentBounds(doc, ctx);
 
   let body = "";
   doc.forEach((block) => (body += writeBlock(ctx, block)));
   if (doc.lastChild?.type.name === "table") body += "<w:p/>";
-  if (d.sectPr) body += d.sectPr;
+  let sectPr = d.sectPr;
+  for (const hf of [d.header, d.footer]) if (hf?.changed) sectPr = writeHeaderFooter(ctx, hf, sectPr);
+  if (sectPr) body += sectPr;
 
   const text = pkg.getText(mainPath)!;
   const open = text.match(/<w:body\b[^>]*>/);
@@ -94,6 +115,13 @@ export function exportDocx(d: DocxDocument, doc: PMNode): Uint8Array {
     out = text.replace(/<w:body\s*\/>/, "").replace(/<\/w:document>\s*$/, `<w:body>${body}</w:body></w:document>`);
   }
   if (d.pageColor !== undefined) out = writePageColor(pkg, mainPath, out, d.pageColor);
+  if (d.comments) writeComments(pkg, mainPath, d.comments, ctx.usedComments);
+  if (d.notes) {
+    const used = { footnote: new Set<string>(), endnote: new Set<string>() };
+    for (const m of body.matchAll(/<w:(footnote|endnote)Reference w:id="([^"]+)"/g)) used[m[1] as "footnote" | "endnote"].add(m[2]);
+    writeNotes(pkg, mainPath, d.notes, used);
+  }
+  if (d.trackRevisions !== undefined) writeTrackRevisions(pkg, mainPath, d.trackRevisions);
   pkg.setText(mainPath, out);
   return pkg.save();
 }
@@ -128,21 +156,41 @@ function linkOf(marks: readonly Mark[]): Mark | undefined {
   return marks.find((m) => m.type.name === "link");
 }
 
+function trackOf(marks: readonly Mark[]): Mark | undefined {
+  return marks.find((m) => m.type.name === "insertion" || m.type.name === "deletion");
+}
+
+function sameMark(a: Mark | undefined, b: Mark | undefined): boolean {
+  return a === b || (!!a && !!b && a.eq(b));
+}
+
 function writeInlines(ctx: ExportCtx, parent: PMNode): string {
+  // Three nesting levels, like Word writes them: paragraph > hyperlink > ins/del > run.
   let out = "";
   let currentLink: Mark | undefined;
   let linkBuf = "";
+  let currentTrack: Mark | undefined;
+  let trackBuf = "";
   // Pending run, merged while consecutive pieces share the same rPr.
   let runPr: string | null = null;
   let runBody = "";
 
   const flushRun = () => {
-    if (runPr !== null) linkBuf += `<w:r>${runPr}${runBody}</w:r>`;
+    if (runPr !== null) trackBuf += `<w:r>${runPr}${runBody}</w:r>`;
     runPr = null;
     runBody = "";
   };
-  const flushLink = () => {
+  const flushTrack = () => {
     flushRun();
+    if (currentTrack && trackBuf) {
+      const t = currentTrack.attrs;
+      const tag = currentTrack.type.name === "insertion" ? "w:ins" : "w:del";
+      linkBuf += `<${tag} w:id="${ctx.revId++}" w:author="${escapeAttr(t.author || "Docs")}"${t.date ? ` w:date="${escapeAttr(t.date)}"` : ""}>${trackBuf}</${tag}>`;
+    } else linkBuf += trackBuf;
+    trackBuf = "";
+  };
+  const flushLink = () => {
+    flushTrack();
     if (currentLink) out += `<w:hyperlink${hyperlinkAttrs(ctx, currentLink)}>${linkBuf}</w:hyperlink>`;
     else out += linkBuf;
     linkBuf = "";
@@ -154,14 +202,26 @@ function writeInlines(ctx: ExportCtx, parent: PMNode): string {
   };
 
   parent.forEach((node) => {
+    const idx = ctx.inlineIdx++;
     const link = linkOf(node.marks);
-    if (!(link === currentLink || (link && currentLink && link.eq(currentLink)))) {
+    if (!sameMark(link, currentLink)) {
       flushLink();
       currentLink = link;
     }
+    const track = trackOf(node.marks);
+    if (!sameMark(track, currentTrack)) {
+      flushTrack();
+      currentTrack = track;
+    }
+    const starts = ctx.commentStarts.get(idx);
+    if (starts) {
+      flushRun();
+      for (const id of starts) trackBuf += `<w:commentRangeStart w:id="${escapeAttr(id)}"/>`;
+    }
+    const deleted = track?.type.name === "deletion";
     switch (node.type.name) {
       case "text":
-        addToRun(writeRPr(node.marks), textContent(node.text ?? ""));
+        addToRun(writeRPr(node.marks), textContent(node.text ?? "", deleted));
         break;
       case "tab":
         addToRun(writeRPr(node.marks), "<w:tab/>");
@@ -174,12 +234,41 @@ function writeInlines(ctx: ExportCtx, parent: PMNode): string {
         break;
       case "opaque_inline":
         flushRun();
-        linkBuf += node.attrs.xml;
+        trackBuf += node.attrs.xml;
         break;
+    }
+    const ends = ctx.commentEnds.get(idx);
+    if (ends) {
+      flushTrack();
+      for (const id of ends) linkBuf += `<w:commentRangeEnd w:id="${escapeAttr(id)}"/><w:r><w:commentReference w:id="${escapeAttr(id)}"/></w:r>`;
     }
   });
   flushLink();
   return out;
+}
+
+/** First and last inline (in document order) of every comment's range. */
+function commentBounds(doc: PMNode, ctx: ExportCtx): void {
+  let idx = 0;
+  const first = new Map<string, number>();
+  const last = new Map<string, number>();
+  doc.descendants((n) => {
+    if (!n.isInline) return true;
+    for (const m of n.marks) {
+      if (m.type.name !== "comment") continue;
+      const id = String(m.attrs.id);
+      if (!first.has(id)) first.set(id, idx);
+      last.set(id, idx);
+    }
+    if (n.type.name === "opaque_inline") for (const m of (n.attrs.xml as string).matchAll(/<w:commentReference w:id="([^"]+)"/g)) ctx.usedComments.add(m[1]);
+    idx++;
+    return false;
+  });
+  for (const [id, i] of first) {
+    ctx.usedComments.add(id);
+    ctx.commentStarts.set(i, [...(ctx.commentStarts.get(i) ?? []), id]);
+  }
+  for (const [id, i] of last) ctx.commentEnds.set(i, [...(ctx.commentEnds.get(i) ?? []), id]);
 }
 
 function imageXml(ctx: ExportCtx, node: PMNode): string {
@@ -189,7 +278,7 @@ function imageXml(ctx: ExportCtx, node: PMNode): string {
   if (a.newId) {
     const pic = getPicture(a.newId);
     if (!pic) return "";
-    return writeNewPicture(ctx.pkg, ctx.d.mainPath, pic, w, h, nextDocPrId(ctx), a.alt ?? "");
+    return writeNewPicture(ctx.pkg, ctx.partPath, pic, w, h, nextDocPrId(ctx), a.alt ?? "");
   }
   // Unchanged size: write the original XML byte for byte.
   if (a.cx == null || Math.round(a.cx / EMU_PER_PX) === w) {
@@ -201,7 +290,7 @@ function imageXml(ctx: ExportCtx, node: PMNode): string {
 /** docPr ids must be unique in the document; start above any already used. */
 function nextDocPrId(ctx: ExportCtx): number {
   if (ctx.docPrSeq === undefined) {
-    const text = ctx.pkg.getText(ctx.d.mainPath) ?? "";
+    const text = ctx.pkg.getText(ctx.partPath) ?? "";
     ctx.docPrSeq = Math.max(0, ...[...text.matchAll(/<wp:docPr\b[^>]*\bid="(\d+)"/g)].map((m) => Number(m[1])));
   }
   return ++ctx.docPrSeq;
@@ -211,14 +300,14 @@ function hyperlinkAttrs(ctx: ExportCtx, link: Mark): string {
   if (link.attrs.hAttrs) return link.attrs.hAttrs;
   if (link.attrs.anchor) return ` w:anchor="${escapeAttr(link.attrs.anchor)}"`;
   if (link.attrs.href) {
-    const id = ctx.pkg.addRel(ctx.d.mainPath, REL.hyperlink, link.attrs.href, true);
+    const id = ctx.pkg.addRel(ctx.partPath, REL.hyperlink, link.attrs.href, true);
     return ` r:id="${id}"`;
   }
   return "";
 }
 
 /** Text to run content: splits out tabs, breaks and special hyphens. */
-function textContent(text: string): string {
+function textContent(text: string, deleted = false): string {
   let out = "";
   for (const part of clean(text).split(/([\t\n\u2011\u00ad])/)) {
     if (part === "") continue;
@@ -226,7 +315,10 @@ function textContent(text: string): string {
     else if (part === "\n") out += "<w:br/>";
     else if (part === "\u2011") out += "<w:noBreakHyphen/>";
     else if (part === "\u00ad") out += "<w:softHyphen/>";
-    else out += `<w:t${/^\s|\s$/.test(part) ? ' xml:space="preserve"' : ""}>${escapeText(part)}</w:t>`;
+    else {
+      const tag = deleted ? "w:delText" : "w:t";
+      out += `<${tag}${/^\s|\s$/.test(part) ? ' xml:space="preserve"' : ""}>${escapeText(part)}</${tag}>`;
+    }
   }
   return out;
 }
@@ -313,4 +405,65 @@ function writePageColor(pkg: OpcPackage, mainPath: string, xml: string, color: s
     pkg.setText(path, out);
   }
   return xml;
+}
+
+/** Review > Track Changes: <w:trackRevisions/> in settings, so Word keeps tracking. */
+function writeTrackRevisions(pkg: OpcPackage, mainPath: string, on: boolean): void {
+  const rel = pkg.getRels(mainPath).find((r) => r.type.endsWith("/settings"));
+  const path = rel ? pkg.resolveTarget(mainPath, rel.target) : undefined;
+  const settings = path ? pkg.getText(path) : undefined;
+  if (!path || !settings) return;
+  const has = /<w:trackRevisions\b[^>]*\/>/.test(settings);
+  if (on === has) return;
+  if (!on) return pkg.setText(path, settings.replace(/<w:trackRevisions\b[^>]*\/>/, ""));
+  // CT_Settings order: ... removeDateAndTime, doNotDisplayPageBoundaries, displayBackgroundShape, printPostScriptOverText, ... mirrorMargins, alignBordersAndEdges, ... gutterAtTop, hideSpellingErrors, hideGrammaticalErrors, activeWritingStyle, proofState, formsDesign, attachedTemplate, linkStyles, stylePaneFormatFilter, stylePaneSortMethod, documentType, mailMerge, revisionView, trackRevisions
+  const before = settings.match(/<w:(?:doNotTrackMoves|doNotTrackFormatting|documentProtection|autoFormatOverride|styleLockTheme|styleLockQFSet|defaultTabStop)\b/);
+  const out = before && before.index !== undefined ? settings.slice(0, before.index) + "<w:trackRevisions/>" + settings.slice(before.index) : settings.replace(/(<w:settings\b[^>]*>)/, "$1<w:trackRevisions/>");
+  pkg.setText(path, out);
+}
+
+const HF = {
+  header: { root: "w:hdr", rel: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", ct: "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml" },
+  footer: { root: "w:ftr", rel: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer", ct: "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml" },
+};
+
+/** Write an edited header/footer part; returns the sectPr, with a reference added for a new part. */
+function writeHeaderFooter(ctx: ExportCtx, hf: HeaderFooterPart, sectPr: string | null): string | null {
+  const info = HF[hf.kind];
+  let path = hf.path;
+  if (!path) {
+    let n = 1;
+    while (ctx.pkg.has(`word/${hf.kind}${n}.xml`)) n++;
+    path = `word/${hf.kind}${n}.xml`;
+  }
+  const sub: ExportCtx = { ...ctx, partPath: path, inlineIdx: 0, commentStarts: new Map(), commentEnds: new Map() };
+  let body = "";
+  hf.doc.forEach((b) => (body += writeBlock(sub, b)));
+  if (hf.doc.lastChild?.type.name !== "paragraph") body += "<w:p/>";
+  ctx.revId = sub.revId;
+  const end = `</${info.root}>`;
+  const old = hf.path ? ctx.pkg.getText(hf.path) : undefined;
+  if (old && hf.rootTag) {
+    const start = old.indexOf(hf.rootTag) + hf.rootTag.length;
+    const close = old.lastIndexOf(end);
+    ctx.pkg.setText(path, old.slice(0, start) + body + old.slice(close));
+    return sectPr;
+  }
+  const rootTag = `<${info.root} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">`;
+  ctx.pkg.setText(path, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${rootTag}${body}${end}`);
+  ctx.pkg.setOverride(path, info.ct);
+  const rid = ctx.pkg.addRel(ctx.d.mainPath, info.rel, path.replace(/^word\//, ""));
+  const ref = `<w:${hf.kind}Reference w:type="default" r:id="${rid}"/>`;
+  let s = sectPr ?? '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
+  if (/^<w:sectPr\b[^>]*\/>$/.test(s)) s = s.replace(/\/>$/, "></w:sectPr>");
+  // headerReferences first, then footerReferences, then the rest.
+  const refs = [...s.matchAll(/<w:(?:headerReference|footerReference)\b[^>]*\/>/g)];
+  const lastHeader = [...s.matchAll(/<w:headerReference\b[^>]*\/>/g)].pop();
+  let at: number;
+  if (hf.kind === "header") at = lastHeader ? lastHeader.index! + lastHeader[0].length : s.indexOf(">") + 1;
+  else {
+    const last = refs.pop();
+    at = last ? last.index! + last[0].length : s.indexOf(">") + 1;
+  }
+  return s.slice(0, at) + ref + s.slice(at);
 }

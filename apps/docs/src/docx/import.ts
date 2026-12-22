@@ -4,6 +4,14 @@ import { schema, type PropList } from "./schema";
 import { readNumbering, type NumberingInfo } from "./numbering";
 import { readStyles, type StyleInfo } from "./styles";
 import { CHART_NS, chartSvg } from "./chart";
+import { readComments, type CommentStore } from "./comments";
+import { readNotes, type NoteStore } from "./notes";
+
+function settingsHas(pkg: OpcPackage, mainPath: string, name: string): boolean {
+  const rel = pkg.getRels(mainPath).find((r) => r.type.endsWith("/settings"));
+  const text = rel ? pkg.getText(pkg.resolveTarget(mainPath, rel.target)) : undefined;
+  return !!text && new RegExp(`<w:${name}\\b(?![^>]*w:val="(?:0|false)")`).test(text);
+}
 
 export interface PageSetup {
   widthTw: number;
@@ -23,6 +31,14 @@ export interface DocxDocument {
   hasMacros: boolean;
   /** Page colour (hex without #); undefined = leave document.xml's <w:background> as it is. */
   pageColor?: string | null;
+  header: HeaderFooterPart;
+  footer: HeaderFooterPart;
+  notes: NoteStore;
+  comments: CommentStore;
+  /** Review > Track Changes setting; undefined = leave settings.xml as it is. */
+  trackRevisions?: boolean;
+  /** Whether settings.xml had <w:trackRevisions/> when opened. */
+  trackingOnOpen: boolean;
 }
 
 export interface ImportOptions {
@@ -95,10 +111,45 @@ export function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): DocxDoc
     numbering: readNumbering(pkg, mainPath),
     page: readPage(sectPr),
     hasMacros: pkg.list().some((p) => /vbaProject\.bin$/i.test(p)),
+    comments: readComments(pkg, mainPath),
+    header: readHeaderFooter(ctx, sectPr, "header"),
+    footer: readHeaderFooter(ctx, sectPr, "footer"),
+    notes: readNotes(pkg, mainPath),
+    trackingOnOpen: settingsHas(pkg, mainPath, "trackRevisions"),
   };
 }
 
+export interface HeaderFooterPart {
+  kind: "header" | "footer";
+  /** Package path, or null for one the editor will create. */
+  path: string | null;
+  /** Root start tag (<w:hdr ...>) with its namespace declarations. */
+  rootTag: string;
+  doc: PMNode;
+  changed: boolean;
+}
+
+/** The default header and footer of the document's last section. */
+function readHeaderFooter(ctx: Ctx, sectPr: string | null, kind: "header" | "footer"): HeaderFooterPart {
+  const m = sectPr?.match(new RegExp(`<w:${kind}Reference\\b[^>]*w:type="default"[^>]*/>`)) ?? sectPr?.match(new RegExp(`<w:${kind}Reference\\b(?![^>]*w:type=)[^>]*/>`));
+  const rid = m?.[0].match(/r:id="([^"]+)"/)?.[1];
+  const path = rid ? ctx.pkg.getRelTargetPath(ctx.mainPath, rid) ?? null : null;
+  const text = path ? ctx.pkg.getText(path) : undefined;
+  const empty = { kind, path: null, rootTag: "", doc: schema.nodes.doc.create(null, schema.nodes.paragraph.create()), changed: false };
+  if (!path || !text) return empty;
+  const root = parseXml(text).documentElement;
+  const rootTag = text.match(new RegExp(`<w:${kind === "header" ? "hdr" : "ftr"}\\b[^>]*>`))?.[0] ?? "";
+  const sub: Ctx = { ...ctx, mainPath: path, rw: new RawWriter(rootTag), openComments: new Set(), usedComments: new Set() };
+  const blocks = childElements(root).flatMap((el) => readBlock(sub, el));
+  if (!blocks.length) blocks.push(schema.nodes.paragraph.create());
+  return { kind, path, rootTag, doc: schema.nodes.doc.create(null, blocks), changed: false };
+}
+
 interface Ctx {
+  /** Comments whose range is open at this point of the document. */
+  openComments?: Set<string>;
+  /** Comments that have marked some content. */
+  usedComments?: Set<string>;
   pkg: OpcPackage;
   mainPath: string;
   rw: RawWriter;
@@ -170,13 +221,50 @@ function readParagraph(ctx: Ctx, p: Element): PMNode {
   const content: PMNode[] = [];
   for (const c of childElements(p)) {
     if (isW(c, "pPr")) continue;
-    content.push(...readInline(ctx, c, []));
+    content.push(...readInline(ctx, c, commentMarks(ctx)));
   }
   return schema.nodes.paragraph.create(attrs, content);
 }
 
+function commentMarks(ctx: Ctx): readonly Mark[] {
+  let marks: readonly Mark[] = [];
+  for (const id of ctx.openComments ?? []) marks = schema.marks.comment.create({ id }).addToSet([...marks]);
+  return marks;
+}
+
+/** Replace the comment marks in `outer` with the comments open right now. */
+function withComments(ctx: Ctx, outer: readonly Mark[]): readonly Mark[] {
+  let marks: readonly Mark[] = outer.filter((m) => m.type !== schema.marks.comment);
+  for (const m of commentMarks(ctx)) marks = m.addToSet([...marks]);
+  return marks;
+}
+
+function trackMark(el: Element, type: "insertion" | "deletion"): Mark {
+  return schema.marks[type].create({ id: wAttr(el, "id"), author: wAttr(el, "author") ?? "", date: wAttr(el, "date") });
+}
+
 function readInline(ctx: Ctx, el: Element, outer: readonly Mark[]): PMNode[] {
-  if (isW(el, "r")) return readRun(ctx, el, outer);
+  outer = withComments(ctx, outer);
+  if (isW(el, "r")) {
+    const nodes = readRun(ctx, el, outer);
+    for (const n of nodes) for (const m of n.marks) if (m.type === schema.marks.comment) (ctx.usedComments ??= new Set()).add(m.attrs.id);
+    return nodes;
+  }
+  if (isW(el, "commentRangeStart")) {
+    const id = wAttr(el, "id");
+    if (id !== null) (ctx.openComments ??= new Set()).add(id);
+    return [];
+  }
+  if (isW(el, "commentRangeEnd")) {
+    const id = wAttr(el, "id");
+    if (id !== null) ctx.openComments?.delete(id);
+    return [];
+  }
+  if ((isW(el, "ins") || isW(el, "del")) && childElements(el).every((c) => isW(c, "r") || isW(c, "commentRangeStart") || isW(c, "commentRangeEnd") || isW(c, "proofErr") || isW(c, "bookmarkStart") || isW(c, "bookmarkEnd"))) {
+    // Tracked change: keep the runs editable with a mark; the exporter writes <w:ins>/<w:del> back.
+    const mark = trackMark(el, isW(el, "ins") ? "insertion" : "deletion");
+    return childElements(el).flatMap((c) => (isW(c, "bookmarkStart") || isW(c, "bookmarkEnd") ? [schema.nodes.opaque_inline.create({ xml: ctx.rw.raw(c), text: "", kind: c.localName }, null, keepMarks(mark.addToSet(outer)))] : readInline(ctx, c, mark.addToSet(outer))));
+  }
   if (isW(el, "hyperlink")) {
     const rId = el.getAttributeNS(NS.r, "id");
     const anchor = wAttr(el, "anchor");
@@ -270,7 +358,7 @@ function readRun(ctx: Ctx, r: Element, outer: readonly Mark[]): PMNode[] {
   const out: PMNode[] = [];
   for (const c of kids) {
     if (c === rPr) continue;
-    if (isW(c, "t")) {
+    if (isW(c, "t") || isW(c, "delText")) {
       const t = c.textContent ?? "";
       if (t) out.push(schema.text(t, marks));
     } else if (isW(c, "tab")) {
@@ -284,8 +372,15 @@ function readRun(ctx: Ctx, r: Element, outer: readonly Mark[]): PMNode[] {
       }
     } else if (isW(c, "drawing")) {
       out.push(readDrawing(ctx, c, rPr, marks));
-    } else if (isW(c, "lastRenderedPageBreak")) {
+    } else if (isW(c, "lastRenderedPageBreak") || isW(c, "annotationRef")) {
       continue;
+    } else if (isW(c, "commentReference")) {
+      // The exporter writes the reference after the comment's range. A comment with no
+      // text in its range (a point comment) is kept as it was.
+      const id = wAttr(c, "id");
+      if (id !== null && !ctx.usedComments?.has(id)) {
+        out.push(schema.nodes.opaque_inline.create({ xml: `<w:commentRangeStart w:id="${id}"/><w:commentRangeEnd w:id="${id}"/><w:r>${rPr ? ctx.rw.raw(rPr) : ""}${ctx.rw.raw(c)}</w:r>`, text: "", kind: "comment" }, null, keepMarks(marks)));
+      }
     } else if (isW(c, "noBreakHyphen")) {
       out.push(schema.text("\u2011", marks));
     } else if (isW(c, "softHyphen")) {
@@ -305,7 +400,7 @@ function opaqueRunChild(ctx: Ctx, rPr: Element | undefined, c: Element, marks: r
     const code = parseInt(wAttr(c, "char") ?? "", 16);
     text = Number.isFinite(code) ? String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code) : "";
   } else if (isW(c, "footnoteReference") || isW(c, "endnoteReference")) {
-    text = "*";
+    text = ""; // numbered with a CSS counter, like Word numbers them in order
   } else if (!isW(c, "instrText") && !isW(c, "fldChar")) {
     text = textOf(c);
   }
@@ -316,7 +411,13 @@ function opaqueRunChild(ctx: Ctx, rPr: Element | undefined, c: Element, marks: r
 const EMU_PER_PX = 9525;
 
 function linkOnly(marks: readonly Mark[]): readonly Mark[] {
-  return marks.filter((m) => m.type === schema.marks.link);
+  return keepMarks(marks);
+}
+
+/** Marks an atom keeps: its hyperlink, comments and tracked-change state (formatting lives in its XML). */
+function keepMarks(marks: readonly Mark[]): readonly Mark[] {
+  const m = schema.marks;
+  return marks.filter((x) => x.type === m.link || x.type === m.comment || x.type === m.insertion || x.type === m.deletion);
 }
 
 function readDrawing(ctx: Ctx, drawing: Element, rPr: Element | undefined, marks: readonly Mark[]): PMNode {

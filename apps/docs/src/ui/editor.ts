@@ -227,11 +227,12 @@ const splitKeep: Command = (state, dispatch) =>
       }),
   );
 
-export function createState(doc: PMNode, getCtx: () => DocContext, fileKeys: Record<string, Command>): EditorState {
+export function createState(doc: PMNode, getCtx: () => DocContext, fileKeys: Record<string, Command>, extra: Plugin[] = []): EditorState {
   const m = schema.marks;
   return EditorState.create({
     doc,
     plugins: [
+      ...extra,
       findPlugin(),
       listMarkers(getCtx),
       history(),
