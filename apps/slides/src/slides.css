@@ -81,3 +81,7 @@
 .sl-engine-phone aside[aria-label="Slides"] canvas { width: 96px !important; height: 54px !important; }
 .sl-engine-phone aside[aria-label="Slides"] + div { display: none !important; }
 .sl-engine-phone label:has([data-testid="pptx-notes-textarea"]) { display: none !important; }
+.sl-engine-nonotes label:has([data-testid="pptx-notes-textarea"]) { display: none !important; }
+/* The editor's own "Add slide / Delete slide" buttons duplicate the ribbon. */
+.sl-engine aside[aria-label="Slides"] + div { display: none !important; }
+.sl-engine { background: var(--bg); }
