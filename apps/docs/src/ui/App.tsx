@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toggleMark } from "prosemirror-commands";
-import { redo, undo } from "prosemirror-history";
+import { redo, redoDepth, undo, undoDepth } from "prosemirror-history";
 import type { Command, EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -33,7 +33,7 @@ import { linkAt, removeLink, setLink } from "./links";
 import { pictureInsertCommand, resizePicture, selectedImage } from "./pictureCommands";
 import { Icon } from "./phone/icons";
 import { FilePage, loadRecent, rememberRecent } from "./phone/FilePage";
-import { useIsPhone, AppShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconBtn, PhoneIconRow, PhoneShell, Ribbon, RibbonButton, RibbonGroup } from "@office/ui";
+import { useIsPhone, AppShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconBtn, PhoneIconRow, PhoneShell, Ribbon, ColorGrid, RibbonButton, RibbonGroup, RibbonStack, Icon as UiIcon, type CommandDef } from "@office/ui";
 import { openExternal, pickImage } from "./files";
 import { baseName, confirmDiscard, isTauri, openPath, pickAndOpen, saveBytes, startupFile } from "./files";
 
@@ -59,6 +59,7 @@ const FONTS = ["Aptos", "Calibri", "Cambria", "Arial", "Times New Roman", "Georg
 const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72];
 /** Docs' own accent colour (not Microsoft's). */
 const ACCENT = "#1f5fb4";
+const HIGHLIGHTS = ["yellow", "green", "cyan", "magenta", "red", "blue", "lightGray"];
 const COLORS = ["000000", "C00000", "FF0000", "FFC000", "00B050", "0070C0", "002060", "7030A0", "808080"];
 
 export function App() {
@@ -233,6 +234,8 @@ export function App() {
   setFindRef.current = setFind;
   const [linkDialog, setLinkDialog] = useState<null | { href: string; text: string }>(null);
   const [zoom, setZoom] = useState(1);
+  const [lastColor, setLastColor] = useState("#c00000");
+  const [lastHighlight, setLastHighlight] = useState("yellow");
   const [spell, setSpell] = useState(true);
   const [info, setInfo] = useState<string | null>(null);
   useEffect(() => {
@@ -344,38 +347,38 @@ export function App() {
     return true;
   };
   const K = {
-    bold: c("Bold", Icon.bold, toggleMark(m.bold), has(m.bold), "Bold (Ctrl+B)"),
-    italic: c("Italic", Icon.italic, toggleMark(m.italic), has(m.italic), "Italic (Ctrl+I)"),
-    underline: c("Underline", Icon.underline, toggleMark(m.underline), has(m.underline), "Underline (Ctrl+U)"),
-    strike: c("Strikethrough", Icon.strike, toggleMark(m.strike), has(m.strike)),
-    sup: c("Superscript", Icon.sup, setMark(m.vertAlign, isVA("superscript") ? null : { val: "superscript" }), isVA("superscript")),
-    sub: c("Subscript", Icon.sub, setMark(m.vertAlign, isVA("subscript") ? null : { val: "subscript" }), isVA("subscript")),
-    clear: c("Clear formatting", Icon.clear, clearFormatting),
-    bullets: c("Bullets", Icon.bullets, toggleList("bullet", ctx), numFmt === "bullet"),
-    numbering: c("Numbering", Icon.numbering, toggleList("decimal", ctx), !!numFmt && numFmt !== "bullet"),
-    outdent: c("Decrease indent", Icon.outdent, changeIndent(-1), false, "Decrease indent (Shift+Tab)"),
-    indent: c("Increase indent", Icon.indent, changeIndent(1), false, "Increase indent (Tab)"),
-    left: c("Align left", Icon.alignLeft, setAlign(null), !a || a === "left" || a === "start", "Align left (Ctrl+L)"),
-    center: c("Center", Icon.alignCenter, setAlign("center"), a === "center", "Center (Ctrl+E)"),
-    right: c("Align right", Icon.alignRight, setAlign("right"), a === "right" || a === "end", "Align right (Ctrl+R)"),
-    justify: c("Justify", Icon.justify, setAlign("both"), a === "both", "Justify (Ctrl+J)"),
-    table: c("Table", Icon.table, insertTable(3, 3)),
-    rowAdd: c("Insert row", Icon.rowAdd, tableCommands.addRowAfter),
-    colAdd: c("Insert column", Icon.colAdd, tableCommands.addColumnAfter),
-    rowDel: c("Delete row", Icon.rowDel, tableCommands.deleteRow),
+    bold: c("Bold", "bold", toggleMark(m.bold), has(m.bold), "Bold (Ctrl+B)"),
+    italic: c("Italic", "italic", toggleMark(m.italic), has(m.italic), "Italic (Ctrl+I)"),
+    underline: c("Underline", "underline", toggleMark(m.underline), has(m.underline), "Underline (Ctrl+U)"),
+    strike: c("Strikethrough", "strike", toggleMark(m.strike), has(m.strike)),
+    sup: c("Superscript", "superscript", setMark(m.vertAlign, isVA("superscript") ? null : { val: "superscript" }), isVA("superscript")),
+    sub: c("Subscript", "subscript", setMark(m.vertAlign, isVA("subscript") ? null : { val: "subscript" }), isVA("subscript")),
+    clear: c("Clear formatting", "clearFormat", clearFormatting),
+    bullets: c("Bullets", "bullets", toggleList("bullet", ctx), numFmt === "bullet"),
+    numbering: c("Numbering", "numbering", toggleList("decimal", ctx), !!numFmt && numFmt !== "bullet"),
+    outdent: c("Decrease indent", "outdent", changeIndent(-1), false, "Decrease indent (Shift+Tab)"),
+    indent: c("Increase indent", "indent", changeIndent(1), false, "Increase indent (Tab)"),
+    left: c("Align left", "alignLeft", setAlign(null), !a || a === "left" || a === "start", "Align left (Ctrl+L)"),
+    center: c("Center", "alignCenter", setAlign("center"), a === "center", "Center (Ctrl+E)"),
+    right: c("Align right", "alignRight", setAlign("right"), a === "right" || a === "end", "Align right (Ctrl+R)"),
+    justify: c("Justify", "justify", setAlign("both"), a === "both", "Justify (Ctrl+J)"),
+    table: c("Table", "table", insertTable(3, 3)),
+    rowAdd: c("Insert row", "insertRow", tableCommands.addRowAfter),
+    colAdd: c("Insert column", "insertColumn", tableCommands.addColumnAfter),
+    rowDel: c("Delete row", "deleteRow", tableCommands.deleteRow),
     colDel: c("Delete column", Icon.colDel, tableCommands.deleteColumn),
-    pageBreak: c("Page break", Icon.pageBreak, insertPageBreak, false, "Page break (Ctrl+Enter)"),
+    pageBreak: c("Page break", "pageBreak", insertPageBreak, false, "Page break (Ctrl+Enter)"),
     lineBreak: c("Line break", Icon.lineBreak, lineBreak, false, "Line break (Shift+Enter)"),
-    picture: { label: "Pictures", icon: Icon.picture, run: () => void doInsertPicture() } as Cmd,
+    picture: { label: "Pictures", icon: "picture", run: () => void doInsertPicture() } as Cmd,
     camera: { label: "Camera", icon: Icon.camera, run: () => void doInsertPicture(true) } as Cmd,
-    link: { label: "Link", icon: Icon.link, run: openLinkDialog, title: "Link (Ctrl+K)" } as Cmd,
-    find: { label: "Find", icon: Icon.search, run: () => setFind({ replace: false }), title: "Find (Ctrl+F)" } as Cmd,
-    replace: { label: "Replace", icon: Icon.replace, run: () => setFind({ replace: true }), title: "Replace (Ctrl+H)" } as Cmd,
-    pages: { label: "Page view", icon: Icon.pages, run: showPages } as Cmd,
-    read: { label: "Read mode", icon: Icon.read, run: () => setReadMode((r) => !r), active: readMode } as Cmd,
-    zoomOut: { label: "Zoom out", icon: Icon.zoomOut, run: () => setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10)) } as Cmd,
-    zoom100: { label: "100%", icon: Icon.zoom100, run: () => setZoom(1) } as Cmd,
-    zoomIn: { label: "Zoom in", icon: Icon.zoomIn, run: () => setZoom((z) => Math.min(3, Math.round((z + 0.1) * 10) / 10)) } as Cmd,
+    link: { label: "Link", icon: "link", run: openLinkDialog, title: "Link (Ctrl+K)" } as Cmd,
+    find: { label: "Find", icon: "find", run: () => setFind({ replace: false }), title: "Find (Ctrl+F)" } as Cmd,
+    replace: { label: "Replace", icon: "replace", run: () => setFind({ replace: true }), title: "Replace (Ctrl+H)" } as Cmd,
+    pages: { label: "Page view", icon: "pageView", run: showPages } as Cmd,
+    read: { label: "Read mode", icon: "readingView", run: () => setReadMode((r) => !r), active: readMode } as Cmd,
+    zoomOut: { label: "Zoom out", icon: "zoomOut", run: () => setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10)) } as Cmd,
+    zoom100: { label: "100%", icon: "zoom", run: () => setZoom(1) } as Cmd,
+    zoomIn: { label: "Zoom in", icon: "zoomIn", run: () => setZoom((z) => Math.min(3, Math.round((z + 0.1) * 10) / 10)) } as Cmd,
     spell: { label: "Spelling", icon: Icon.spell, run: () => setSpell((s) => !s), active: spell, title: "Underline spelling mistakes" } as Cmd,
     wordCount: { label: "Word count", icon: Icon.wordCount, run: () => setInfo(wordCountText()) } as Cmd,
   };
@@ -413,7 +416,7 @@ export function App() {
     <select className={cls} aria-label="Highlight" title="Text highlight color" value="" onChange={(e) => run(setMark(m.highlight, e.target.value === "none" ? null : { val: e.target.value }))}>
       <option value="" disabled>Highlight</option>
       <option value="none">No highlight</option>
-      {["yellow", "green", "cyan", "magenta", "red", "lightGray"].map((col) => (
+      {HIGHLIGHTS.map((col) => (
         <option key={col} value={col} style={{ background: HIGHLIGHT_CSS[col] }}>{col}</option>
       ))}
     </select>
@@ -462,19 +465,49 @@ export function App() {
           content: (
             <>
               <RibbonGroup label="Clipboard">
-                <RibbonButton large icon={Icon.paste} label="Paste" onClick={() => void pasteFromClipboard()} />
-                <div className="docs-col">
-                  <RibbonButton icon={Icon.cut} label="Cut" onClick={() => clipboardCommand("cut")} />
-                  <RibbonButton icon={Icon.copy} label="Copy" onClick={() => clipboardCommand("copy")} />
-                </div>
+                <RibbonButton large icon="paste" label="Paste" onClick={() => void pasteFromClipboard()} />
+                <RibbonStack rows={2}>
+                  <RibbonButton icon="cut" label="Cut" onClick={() => clipboardCommand("cut")} />
+                  <RibbonButton icon="copy" label="Copy" onClick={() => clipboardCommand("copy")} />
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Font">
                 <div className="docs-col">
                   <div className="docs-row">{fontSelect("os-select docs-font")}{sizeSelect("os-select docs-size")}</div>
                   <div className="docs-row">
                     {[K.bold, K.italic, K.underline, K.strike, K.sub, K.sup].map((k) => rb(k, { iconOnly: true }))}
-                    {colorSelect("os-select docs-color")}
-                    {highlightSelect("os-select docs-color")}
+                    <RibbonButton
+                      label="Font Color"
+                      icon="fontColor"
+                      iconOnly
+                      split
+                      swatch={lastColor}
+                      title="Font Color"
+                      onClick={() => run(setMark(m.color, { val: lastColor.slice(1).toUpperCase() }))}
+                      menuContent={(close) => (
+                        <ColorGrid
+                          automaticLabel="Automatic"
+                          onPick={(hex) => {
+                            close();
+                            if (hex) setLastColor(hex);
+                            run(setMark(m.color, hex ? { val: hex.slice(1).toUpperCase() } : null));
+                          }}
+                        />
+                      )}
+                    />
+                    <RibbonButton
+                      label="Text Highlight Color"
+                      icon="highlight"
+                      iconOnly
+                      split
+                      swatch={HIGHLIGHT_CSS[lastHighlight]}
+                      onClick={() => run(setMark(m.highlight, { val: lastHighlight }))}
+                      menu={[
+                        ...HIGHLIGHTS.map((h) => ({ label: h[0].toUpperCase() + h.slice(1).replace(/([A-Z])/g, " $1").toLowerCase(), onClick: () => { setLastHighlight(h); run(setMark(m.highlight, { val: h })); } })),
+                        "separator" as const,
+                        { label: "No Color", onClick: () => run(setMark(m.highlight, null)) },
+                      ]}
+                    />
                     {rb(K.clear, { iconOnly: true })}
                   </div>
                 </div>
@@ -552,16 +585,26 @@ export function App() {
   const statusBar = (
     <>
       <span>{state ? `${countWords(state).toLocaleString()} words` : ""}</span>
-      <span>{dirty ? "Unsaved changes" : current.path ? "Saved" : ""}</span>
-      <span className="docs-status-spacer" />
-      <button className="docs-status-btn" title="Read mode" aria-pressed={readMode} onClick={() => setReadMode((r) => !r)}>{Icon.read}</button>
-      <button className="docs-status-btn" title="Page view" onClick={showPages}>{Icon.pages}</button>
-      <button className="docs-status-btn" title="Zoom out" onClick={K.zoomOut.run}>−</button>
-      <input className="docs-zoom" type="range" min={50} max={300} step={10} value={Math.round(zoom * 100)} aria-label="Zoom" onChange={(e) => setZoom(Number(e.target.value) / 100)} />
-      <button className="docs-status-btn" title="Zoom in" onClick={K.zoomIn.run}>+</button>
-      <button className="docs-status-btn docs-zoom-pct" title="Zoom to 100%" onClick={K.zoom100.run}>{Math.round(zoom * 100)}%</button>
+      {current.docx.hasMacros && <span title="Macros are kept when you save">Contains macros (kept, not run)</span>}
     </>
   );
+  const statusRight = (
+    <>
+      <button className={"os-statusbtn" + (readMode ? " on" : "")} title="Read Mode" aria-label="Read mode" onClick={() => setReadMode((r) => !r)}><UiIcon name="readingView" size={14} /></button>
+      <button className={"os-statusbtn" + (readMode ? "" : " on")} title="Print Layout (editing)" aria-label="Editing view" onClick={() => setReadMode(false)}><UiIcon name="edit" size={14} /></button>
+      <button className="os-statusbtn" title="Page view" aria-label="Page view" onClick={showPages}><UiIcon name="pageView" size={14} /></button>
+    </>
+  );
+  const commands: CommandDef[] = [
+    ...Object.values(K).map((k) => ({ label: k.label, icon: typeof k.icon === "string" ? k.icon : undefined, run: k.run })),
+    { label: "New document", icon: "new", keywords: "blank create", run: () => void doNew() },
+    { label: "Open", icon: "open", keywords: "file", run: () => void doOpen() },
+    { label: "Save", icon: "save", run: () => void doSave() },
+    { label: "Save a copy", icon: "saveAs", keywords: "save as", run: () => void doSave(true) },
+    { label: "Paste", icon: "paste", run: () => void pasteFromClipboard() },
+    { label: "Cut", icon: "cut", run: () => clipboardCommand("cut") },
+    { label: "Copy", icon: "copy", run: () => clipboardCommand("copy") },
+  ];
 
   // ---- phone: shared Office-mobile shell ------------------------------------------
 
@@ -651,9 +694,9 @@ export function App() {
   ];
   const phoneActions = (
     <>
-      <button className="os-phone-iconbtn" aria-label="Find" title="Find" onClick={K.find.run}>{Icon.search}</button>
-      <button className="os-phone-iconbtn" aria-label="Undo" title="Undo" onPointerDown={(e) => e.preventDefault()} onClick={() => run(undo)}>{Icon.undo}</button>
-      <button className="os-phone-iconbtn" aria-label="Redo" title="Redo" onPointerDown={(e) => e.preventDefault()} onClick={() => run(redo)}>{Icon.redo}</button>
+      <button className="os-phone-iconbtn" aria-label="Find" title="Find" onClick={K.find.run}><UiIcon name="find" size={22} /></button>
+      <button className="os-phone-iconbtn" aria-label="Undo" title="Undo" onPointerDown={(e) => e.preventDefault()} onClick={() => run(undo)}><UiIcon name="undo" size={22} /></button>
+      <button className="os-phone-iconbtn" aria-label="Redo" title="Redo" onPointerDown={(e) => e.preventDefault()} onClick={() => run(redo)}><UiIcon name="redo" size={22} /></button>
     </>
   );
   const phoneToolbar = (
@@ -664,10 +707,10 @@ export function App() {
     </>
   );
   const phoneMenu = [
-    { label: "New", icon: Icon.newDoc, onClick: () => void doNew() },
-    { label: "Open", icon: Icon.open, onClick: () => void doOpen() },
-    { label: "Save", icon: Icon.save, onClick: () => void doSave() },
-    { label: "Save a copy", icon: Icon.saveAs, onClick: () => void doSave(true) },
+    { label: "New", icon: <UiIcon name="new" size={22} />, onClick: () => void doNew() },
+    { label: "Open", icon: <UiIcon name="open" size={22} />, onClick: () => void doOpen() },
+    { label: "Save", icon: <UiIcon name="save" size={22} />, onClick: () => void doSave() },
+    { label: "Save a copy", icon: <UiIcon name="saveAs" size={22} />, onClick: () => void doSave(true) },
     ...loadRecent()
       .slice(0, 6)
       .map((r) => ({ label: r.name, icon: Icon.recent, onClick: () => void doOpen(r.path) })),
@@ -742,7 +785,24 @@ export function App() {
           {documentArea}
         </PhoneShell>
       ) : (
-        <AppShell appName="Docs" docName={current.name} dirty={dirty} ribbon={ribbon} status={statusBar}>
+        <AppShell
+          appName="Docs"
+          appIcon="D"
+          accentColor={ACCENT}
+          docName={current.name}
+          dirty={dirty}
+          saveState={dirty ? "Unsaved changes" : current.path ? "Saved to this PC" : undefined}
+          quickAccess={[
+            { icon: "save", label: "Save (Ctrl+S)", onClick: () => void doSave() },
+            { icon: "undo", label: "Undo (Ctrl+Z)", onClick: () => run(undo), disabled: !state || !undoDepthOk(state, "undo") },
+            { icon: "redo", label: "Redo (Ctrl+Y)", onClick: () => run(redo), disabled: !state || !undoDepthOk(state, "redo") },
+          ]}
+          commands={commands}
+          ribbon={ribbon}
+          status={statusBar}
+          statusRight={statusRight}
+          zoom={{ value: zoom, min: 0.5, max: 3, onChange: (z) => setZoom(Math.max(0.5, Math.min(3, Math.round(z * 10) / 10))), onFit: () => setZoom(1) }}
+        >
           {documentArea}
         </AppShell>
       )}
@@ -790,6 +850,10 @@ export function App() {
       )}
     </div>
   );
+}
+
+function undoDepthOk(state: EditorState, which: "undo" | "redo"): boolean {
+  return (which === "undo" ? undoDepth(state) : redoDepth(state)) > 0;
 }
 
 function countWords(state: EditorState): number {

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode, type CSSProperties } from "react";
+import { Icon } from "./icons";
 
 const PHONE_QUERY = "(max-width: 760px), (pointer: coarse) and (max-width: 1024px)";
 
@@ -43,8 +44,10 @@ export interface PhoneShellProps {
   topStrip?: ReactNode;
   /** Optional strip above the bottom toolbar/ribbon (e.g. sheet tabs, slide thumbnails). */
   bottomStrip?: ReactNode;
-  /** Overrides the app accent colour (top bar, active states). */
+  /** Overrides the app accent colour (app chip, active states). */
   accentColor?: string;
+  /** The app's chip in the top bar (defaults to the first letter of appName). */
+  appIcon?: ReactNode;
   children: ReactNode;
 }
 
@@ -54,7 +57,7 @@ export interface PhoneShellProps {
  * bottom sheet with a tab picker and command rows. When the sheet is closed a
  * small context toolbar sits at the bottom.
  */
-export function PhoneShell({ appName, docName, dirty, menu, actions, tabs, toolbar, topStrip, bottomStrip, accentColor, children }: PhoneShellProps) {
+export function PhoneShell({ appName, docName, dirty, menu, actions, tabs, toolbar, topStrip, bottomStrip, accentColor, appIcon, children }: PhoneShellProps) {
   const [fileOpen, setFileOpen] = useState(false);
   const [ribbonOpen, setRibbonOpen] = useState(false);
   const [tabId, setTabId] = useState<string | undefined>(tabs?.[0]?.id);
@@ -64,7 +67,8 @@ export function PhoneShell({ appName, docName, dirty, menu, actions, tabs, toolb
   return (
     <div className="os-phone" style={accentColor ? ({ "--accent": accentColor } as CSSProperties) : undefined}>
       <div className="os-phone-bar">
-        <button className="os-phone-iconbtn" aria-label="File" title="File" onClick={() => setFileOpen(true)}>☰</button>
+        <button className="os-phone-iconbtn" aria-label="File" title="File" onClick={() => setFileOpen(true)}><Icon name="menu" size={22} /></button>
+        <span className="os-appchip">{appIcon ?? appName.slice(0, 1)}</span>
         <div className="os-phone-title">
           <span className="os-phone-app">{appName}</span>
           {docName && <span className={"os-phone-doc" + (dirty ? " os-dirty" : "")}>{docName}</span>}
@@ -72,7 +76,7 @@ export function PhoneShell({ appName, docName, dirty, menu, actions, tabs, toolb
         {actions}
         {tabs && tabs.length > 0 && (
           <button className={"os-phone-iconbtn" + (ribbonOpen ? " on" : "")} aria-label="Show ribbon" title="Ribbon" onClick={() => setRibbonOpen((o) => !o)}>
-            <span className="os-phone-ribbon-icon">A✎</span>
+            <Icon name="edit" size={22} />
           </button>
         )}
       </div>
@@ -85,9 +89,9 @@ export function PhoneShell({ appName, docName, dirty, menu, actions, tabs, toolb
         <div className="os-phone-ribbon">
           <div className="os-phone-ribbon-head">
             <button className="os-phone-tabpick" onClick={() => setPickTab((p) => !p)}>
-              {tab.label} <span className="os-phone-caret">{pickTab ? "▴" : "▾"}</span>
+              {tab.label} <span className="os-phone-caret"><Icon name={pickTab ? "chevronUp" : "chevronDown"} size={14} /></span>
             </button>
-            <button className="os-phone-iconbtn small" aria-label="Hide ribbon" onClick={() => { setRibbonOpen(false); setPickTab(false); }}>⌄</button>
+            <button className="os-phone-iconbtn small" aria-label="Hide ribbon" onClick={() => { setRibbonOpen(false); setPickTab(false); }}><Icon name="chevronDown" size={22} /></button>
           </div>
           <div className="os-phone-ribbon-body">
             {pickTab ? (
@@ -106,7 +110,7 @@ export function PhoneShell({ appName, docName, dirty, menu, actions, tabs, toolb
         toolbar && (
           <div className="os-phone-toolbar">
             {toolbar}
-            {tabs && tabs.length > 0 && <PhoneButton icon="⌃" label="More" onClick={() => setRibbonOpen(true)} />}
+            {tabs && tabs.length > 0 && <PhoneButton icon={<Icon name="chevronUp" size={22} />} label="More" onClick={() => setRibbonOpen(true)} />}
           </div>
         )
       )}
@@ -114,7 +118,7 @@ export function PhoneShell({ appName, docName, dirty, menu, actions, tabs, toolb
       {fileOpen && (
         <div className="os-phone-file">
           <div className="os-phone-file-bar">
-            <button className="os-phone-iconbtn" aria-label="Back" onClick={() => setFileOpen(false)}>←</button>
+            <button className="os-phone-iconbtn" aria-label="Back" onClick={() => setFileOpen(false)}><Icon name="back" size={22} /></button>
             <span className="os-phone-file-title">File</span>
           </div>
           <div className="os-phone-file-list">
@@ -128,7 +132,7 @@ export function PhoneShell({ appName, docName, dirty, menu, actions, tabs, toolb
                   m.onClick();
                 }}
               >
-                <span className="os-phone-cmd-icon">{m.icon}</span>
+                <span className="os-phone-cmd-icon">{typeof m.icon === "string" && /^[a-z][A-Za-z]+$/.test(m.icon) ? <Icon name={m.icon} size={22} /> : m.icon}</span>
                 <span className="os-phone-cmd-label">{m.label}</span>
               </button>
             ))}
@@ -148,7 +152,7 @@ export function PhoneButton({ icon, label, onClick, disabled, active }: { icon: 
       onPointerDown={(e) => e.preventDefault() /* keep the text editor focused */}
       onClick={onClick}
     >
-      <span className="os-phone-btn-icon">{icon}</span>
+      <span className="os-phone-btn-icon">{iconOf(icon, 22)}</span>
       <span className="os-phone-btn-label">{label}</span>
     </button>
   );
@@ -158,7 +162,7 @@ export function PhoneButton({ icon, label, onClick, disabled, active }: { icon: 
 export function PhoneCmd({ icon, label, detail, onClick, disabled, active }: { icon?: ReactNode; label: string; detail?: ReactNode; onClick: () => void; disabled?: boolean; active?: boolean }) {
   return (
     <button className={"os-phone-cmd" + (active ? " active" : "")} disabled={disabled} onPointerDown={(e) => e.preventDefault()} onClick={onClick}>
-      <span className="os-phone-cmd-icon">{icon}</span>
+      <span className="os-phone-cmd-icon">{iconOf(icon, 22)}</span>
       <span className="os-phone-cmd-label">{label}</span>
       {detail != null && <span className="os-phone-cmd-detail">{detail}</span>}
     </button>
@@ -173,7 +177,7 @@ export function PhoneIconRow({ children }: { children: ReactNode }) {
 export function PhoneIconBtn({ icon, label, onClick, disabled, active }: { icon: ReactNode; label: string; onClick: () => void; disabled?: boolean; active?: boolean }) {
   return (
     <button className={"os-phone-sq" + (active ? " active" : "")} aria-label={label} title={label} disabled={disabled} onPointerDown={(e) => e.preventDefault()} onClick={onClick}>
-      {icon}
+      {iconOf(icon, 20)}
     </button>
   );
 }
@@ -191,4 +195,9 @@ export function PhoneGroup({ title, children }: { title?: string; children: Reac
       {children}
     </div>
   );
+}
+
+/** Strings that look like icon names ("bold", "newSlide") become our SVG icons; anything else renders as given. */
+function iconOf(icon: ReactNode, size: number): ReactNode {
+  return typeof icon === "string" && /^[a-z][A-Za-z]+$/.test(icon) ? <Icon name={icon} size={size} /> : icon;
 }
