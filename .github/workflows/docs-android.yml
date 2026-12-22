@@ -3,10 +3,10 @@ name: Docs (Android APK)
 on:
   push:
     branches: [main]
-    paths: ["apps/docs/**", "packages/ooxml/**", "pnpm-lock.yaml", ".github/workflows/docs-android.yml"]
+    paths: ["apps/docs/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/docs-android.yml"]
     tags: ["docs-v*"]
   pull_request:
-    paths: ["apps/docs/**", "packages/ooxml/**", "pnpm-lock.yaml", ".github/workflows/docs-android.yml"]
+    paths: ["apps/docs/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/docs-android.yml"]
   workflow_dispatch:
 
 permissions:

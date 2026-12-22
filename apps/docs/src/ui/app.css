@@ -50,70 +50,47 @@ body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; color: #
   .page { box-shadow: none; width: auto !important; padding: 0 !important; }
 }
 
-/* ---- Phone layout ------------------------------------------------------
-   Office-mobile-style: accent app bar, document, collapsible command ribbon.
-   Android draws the app edge-to-edge, under the status and gesture bars;
-   env(safe-area-inset-*) keeps controls clear, max() covers WebViews that report 0. */
-.app.phone { --accent: #1f5fb4; --accent-soft: #e6eefa; height: 100dvh; background: #fff; }
+/* ---- Office-style shells (shared @office/ui) ----------------------------- */
+.docs-app { height: 100%; }
+.docs-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.docs-main .canvas { flex: 1; min-height: 0; }
 .app.phone .canvas { padding: 0; background: #fff; }
 .app.phone .page { min-height: 100% !important; padding: 20px 18px 40px !important; box-shadow: none; max-width: none !important; }
-.app.phone .page .ProseMirror { font-size: 16px; }
+.app.phone .page .ProseMirror { font-size: 16px; user-select: text; -webkit-user-select: text; }
 .app.phone .page .ProseMirror table { table-layout: auto; }
+.os-phone-body { display: flex; flex-direction: column; min-height: 0; }
 
-.phone-top {
-  display: flex; align-items: center; gap: 0; flex: none;
-  padding: max(env(safe-area-inset-top), 28px) 4px 4px;
-  background: var(--accent); color: #fff;
-}
-.phone-title { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 0 4px; line-height: 1.2; }
-.phone-name { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.phone-sub { font-size: 12px; opacity: .8; }
-.pb {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 48px; height: 48px; border: none; border-radius: 24px; background: none; color: inherit;
-  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
-}
-.pb:active { background: rgba(255,255,255,.2); }
+/* Desktop ribbon pieces */
+.docs-col { display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.docs-row { display: flex; align-items: center; gap: 2px; }
+.docs-font { width: 140px; }
+.docs-size { width: 56px; }
+.docs-color { width: 92px; }
+.os-btn .os-icon svg { width: 16px; height: 16px; }
+.os-btn.large .os-icon svg { width: 28px; height: 28px; }
+.os-btn .ic-text { font-size: 15px; }
+.os-btn.large .ic-text { font-size: 22px; }
+.docs-style-gallery { display: flex; align-items: center; gap: 4px; max-width: 520px; overflow-x: auto; padding: 2px 0; }
+.docs-style { flex: none; width: 76px; height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 1px solid var(--border, #d4d4d4); border-radius: 3px; background: #fff; cursor: pointer; font-size: 14px; overflow: hidden; }
+.docs-style:hover { border-color: #9fb3d8; }
+.docs-style.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.docs-style-name { font-size: 10px; color: #555; font-family: "Segoe UI", sans-serif; font-weight: normal; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 70px; }
+.docs-style-more { width: 28px; }
 
-/* Ribbon */
-.rb { flex: none; position: relative; background: #f7f7f8; border-top: 1px solid #dcdce2; padding-bottom: max(env(safe-area-inset-bottom), 10px); box-shadow: 0 -2px 8px rgba(0,0,0,.06); }
-.rb-bar { display: flex; align-items: center; height: 52px; padding: 0 4px; }
-.rb-tab { flex: none; height: 40px; padding: 0 12px; margin-right: 2px; border: none; border-radius: 20px; background: none; font: inherit; font-size: 15px; font-weight: 600; color: var(--accent); -webkit-tap-highlight-color: transparent; }
-.rb-tab:active { background: var(--accent-soft); }
-.rb-caret { font-size: 11px; }
-.rb-quick { flex: 1; display: flex; overflow-x: auto; scrollbar-width: none; }
-.rb-quick::-webkit-scrollbar { display: none; }
-.rb-spacer { flex: 1; }
-.rb-toggle { flex: none; width: 44px; height: 44px; border: none; background: none; color: #444; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; }
-.rb-body { max-height: 42dvh; overflow-y: auto; padding: 0 8px 4px; border-top: 1px solid #e6e6ea; }
-.rb-group h3 { margin: 12px 8px 6px; font-size: 12px; font-weight: 600; color: #666; text-transform: uppercase; letter-spacing: .04em; }
-.rb-grid { display: flex; flex-wrap: wrap; gap: 2px; }
-.rb-btn {
-  flex: none; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  min-width: 46px; height: 46px; padding: 0 6px; border: none; border-radius: 10px; background: none; color: #222;
-  font: inherit; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
-}
-.rb-btn.labelled { min-width: 72px; height: 64px; }
-.rb-btn:active { background: #e4e4ea; }
-.rb-btn.on { background: var(--accent-soft); color: var(--accent); }
-.rb-btn:disabled { opacity: .4; }
-.rb-icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; }
-.rb-label { font-size: 11px; color: #444; max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ic-text { font-size: 19px; line-height: 1; font-family: "Segoe UI", Roboto, sans-serif; }
-.rb-custom { display: flex; align-items: center; padding: 4px; }
-.rb-custom.wide { flex-basis: 100%; }
-.rb-select { height: 44px; min-width: 88px; font: inherit; font-size: 15px; border: 1px solid #c8c8d0; border-radius: 10px; background: #fff; padding: 0 8px; }
-.rb-custom.wide .rb-select { width: 100%; }
-.rb-info { padding: 8px; color: #444; font-size: 15px; }
-.swatch { width: 22px; height: 22px; border-radius: 11px; border: 1px solid rgba(0,0,0,.15); display: inline-block; }
-.swatch.none { background: linear-gradient(135deg, #fff 45%, #c00 45%, #c00 55%, #fff 55%); }
-.style-chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0 6px; width: 100%; scrollbar-width: none; }
-.style-chips::-webkit-scrollbar { display: none; }
-.style-chip { flex: none; height: 48px; padding: 0 14px; border: 1px solid #d6d6de; border-radius: 10px; background: #fff; font-size: 15px; white-space: nowrap; }
-.style-chip.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.rb-picker { position: absolute; left: 8px; bottom: calc(100% - 4px); z-index: 5; background: #fff; border-radius: 12px; box-shadow: 0 4px 18px rgba(0,0,0,.22); padding: 6px 0; min-width: 180px; }
-.rb-pick { display: block; width: 100%; height: 48px; padding: 0 18px; text-align: left; border: none; background: none; font: inherit; font-size: 16px; color: #222; }
-.rb-pick.on { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
+/* Status bar (Word-style: counts on the left, views and zoom on the right) */
+.docs-status-spacer { flex: 1; }
+.docs-status-btn { border: none; background: none; height: 20px; min-width: 22px; padding: 0 4px; border-radius: 3px; color: inherit; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; font: inherit; }
+.docs-status-btn:hover { background: var(--hover, #e6e6e6); }
+.docs-status-btn[aria-pressed="true"] { background: var(--pressed, #d0d0d0); }
+.docs-status-btn svg { width: 14px; height: 14px; }
+.docs-zoom { width: 110px; accent-color: var(--accent); }
+.docs-zoom-pct { min-width: 40px; }
+
+/* Phone ribbon pieces */
+.docs-phone-selects { display: flex; gap: 8px; padding: 6px 12px; }
+.docs-phone-select { flex: 1; min-width: 0; height: 44px; font: inherit; font-size: 15px; border: 1px solid #c8c8d0; border-radius: 8px; background: #fff; padding: 0 8px; }
+.docs-phone-select.narrow { flex: 0 0 84px; }
+.os-phone-iconbtn svg, .os-phone-sq svg, .os-phone-btn-icon svg, .os-phone-cmd-icon svg { width: 22px; height: 22px; }
 
 /* File page */
 .fp { position: fixed; inset: 0; z-index: 20; background: #f3f3f5; display: flex; flex-direction: column; }
