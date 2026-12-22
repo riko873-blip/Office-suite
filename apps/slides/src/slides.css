@@ -1,0 +1,83 @@
+:root { --accent: #c2541d; }
+.sl-main { flex: 1; display: flex; min-width: 0; min-height: 0; }
+.sl-thumbs { width: 200px; overflow-y: auto; background: var(--bg); border-right: 1px solid var(--border); padding: 8px 8px 8px 4px; }
+.sl-thumb { display: flex; gap: 4px; margin-bottom: 10px; cursor: pointer; align-items: flex-start; }
+.sl-thumb-num { width: 18px; text-align: right; color: var(--muted); font-size: 11px; padding-top: 2px; }
+.sl-thumb-frame { border: 2px solid transparent; border-radius: 2px; box-shadow: 0 0 0 1px var(--border); }
+.sl-thumb.active .sl-thumb-frame { border-color: var(--accent); }
+.sl-thumb.drop-before .sl-thumb-frame { box-shadow: 0 -3px 0 0 var(--accent); }
+.sl-thumb.hidden-slide .sl-thumb-frame { opacity: 0.45; }
+.sl-center { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.sl-canvas { flex: 1; overflow: auto; background: #e6e6e6; position: relative; }
+.sl-canvas-inner { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+.sl-slide { box-shadow: 0 1px 6px rgba(0,0,0,0.25); flex-shrink: 0; }
+.sl-selection { position: absolute; outline: 1px solid #2b7cd3; pointer-events: none; z-index: 10; }
+.sl-selection.editing { outline: 1px dashed #2b7cd3; }
+.sl-handle { position: absolute; width: 9px; height: 9px; background: #fff; border: 1px solid #2b7cd3; border-radius: 50%; pointer-events: auto; margin: -5px 0 0 -5px; }
+.sl-handle-nw { left: 0; top: 0; cursor: nwse-resize; }
+.sl-handle-n { left: 50%; top: 0; cursor: ns-resize; }
+.sl-handle-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.sl-handle-e { left: 100%; top: 50%; cursor: ew-resize; }
+.sl-handle-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.sl-handle-s { left: 50%; top: 100%; cursor: ns-resize; }
+.sl-handle-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.sl-handle-w { left: 0; top: 50%; cursor: ew-resize; }
+[data-shape-key] { cursor: move; }
+.sl-notes { height: 90px; border-top: 1px solid var(--border); background: var(--panel); padding: 6px 12px; overflow: auto; white-space: pre-wrap; color: var(--text); }
+.sl-notes.empty { color: var(--muted); }
+.sl-show { position: fixed; inset: 0; z-index: 2000; display: flex; align-items: center; justify-content: center; }
+.sl-show-end { color: #ddd; font-size: 18px; }
+.sl-welcome { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: var(--muted); }
+.sl-welcome .os-btn { border-color: var(--border); padding: 10px 20px; font-size: 14px; background: #fff; }
+.sl-colorbtn { position: relative; }
+.sl-colorbtn input[type=color] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.sl-swatch { display: block; height: 3px; margin-top: 1px; }
+.sl-menu { position: fixed; background: #fff; border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(0,0,0,0.2); z-index: 1500; min-width: 180px; padding: 4px 0; }
+.sl-menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px 16px; font: inherit; cursor: pointer; }
+.sl-menu button:hover { background: var(--hover); }
+.sl-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+.sl-error { background: #fde7e9; color: #a4262c; padding: 6px 12px; border-bottom: 1px solid #f1bbbc; }
+[data-shape-key], .sl-handle { touch-action: none; }
+.sl-handle { width: 11px; height: 11px; margin: -6px 0 0 -6px; }
+
+.sl-welcome-buttons { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+.sl-palette { display: grid; grid-template-columns: repeat(5, 44px); gap: 8px; padding: 10px; }
+.sl-palette-swatch { width: 44px; height: 44px; border-radius: 22px; border: 1px solid #bbb; }
+.sl-palette-none { grid-column: span 5; height: 40px; border: 1px solid var(--border); background: #fff; border-radius: 6px; font: inherit; }
+
+/* Phone layout */
+.sl-phone-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sl-phone-main .sl-canvas { background: #e9e9e9; }
+.sl-phone-slidebar { display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: var(--muted); padding: 2px 6px; background: var(--panel); border-top: 1px solid var(--border); }
+.sl-thumbs-strip { width: auto; height: auto; display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; border-right: 0; padding: 6px 8px; flex-shrink: 0; background: var(--bg); }
+.sl-thumbs-strip .sl-thumb { margin-bottom: 0; flex-shrink: 0; flex-direction: column; gap: 2px; align-items: center; }
+.sl-thumbs-strip .sl-thumb-num { width: auto; padding: 0; }
+.os-phone .sl-menu button { padding: 12px 18px; font-size: 15px; min-height: 44px; }
+.os-phone .sl-error { font-size: 14px; padding: 10px 12px; }
+.os-phone .sl-welcome .os-btn { min-height: 48px; font-size: 16px; }
+.sl-phone-strip { flex-shrink: 0; }
+.sl-phone-fontrow { display: flex; align-items: center; gap: 6px; padding: 6px 12px; }
+.sl-phone-select { flex: 1; min-width: 0; height: 46px; font: inherit; font-size: 15px; border: 1px solid var(--border); border-radius: 8px; background: #fff; padding: 0 8px; }
+.sl-phone-size { min-width: 36px; text-align: center; font-size: 15px; }
+
+/* Slide engine (BetterOffice editor) inside our shell */
+.sl-engine { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.sl-engine > * { flex: 1; min-height: 0; }
+.sl-menu-title { padding: 6px 16px; font-size: 12px; color: var(--muted); }
+.sl-shape-grid { display: grid; grid-template-columns: repeat(4, 48px); gap: 6px; padding: 8px; }
+.sl-menu .sl-shape-grid button { width: 48px; height: 48px; padding: 0; text-align: center; font-size: 22px; border: 1px solid var(--border); border-radius: 6px; }
+.sl-tablepick-grid { display: grid; grid-template-columns: repeat(8, 26px); gap: 3px; padding: 4px 12px 12px; }
+.sl-menu .sl-tablepick-grid button { width: 26px; height: 26px; padding: 0; border: 1px solid #bbb; background: #fff; }
+.sl-menu .sl-tablepick-grid button.on { background: #f3d3c3; border-color: var(--accent, #c2541d); }
+.sl-notes-edit { width: min(520px, 80vw); height: 180px; font: inherit; font-size: 15px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical; box-sizing: border-box; }
+
+/* On a phone the editor's slide list becomes a strip of thumbnails under the slide,
+   and its notes box is hidden (the Slides tab edits notes). */
+.sl-engine-phone div:has(> div > aside[aria-label="Slides"]) { flex-direction: column-reverse !important; }
+.sl-engine-phone div:has(> aside[aria-label="Slides"]) { width: auto !important; min-width: 0 !important; max-width: none !important; height: 84px !important; flex: 0 0 84px !important; border-right: 0 !important; border-top: 1px solid var(--border); }
+.sl-engine-phone aside[aria-label="Slides"] { display: flex !important; flex-direction: row !important; gap: 6px !important; overflow-x: auto !important; overflow-y: hidden !important; padding: 6px 8px !important; width: auto !important; height: 100% !important; box-sizing: border-box; }
+.sl-engine-phone aside[aria-label="Slides"] > button { flex: 0 0 auto !important; width: auto !important; margin: 0 !important; padding: 2px !important; gap: 2px !important; }
+.sl-engine-phone aside[aria-label="Slides"] > button > span:first-child { width: 12px !important; }
+.sl-engine-phone aside[aria-label="Slides"] canvas { width: 96px !important; height: 54px !important; }
+.sl-engine-phone aside[aria-label="Slides"] + div { display: none !important; }
+.sl-engine-phone label:has([data-testid="pptx-notes-textarea"]) { display: none !important; }
