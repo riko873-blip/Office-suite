@@ -5,6 +5,7 @@ import { readNumbering, type NumberingInfo } from "./numbering";
 import { readStyles, type StyleInfo } from "./styles";
 import { CHART_NS, chartSvg } from "./chart";
 import { readComments, type CommentStore } from "./comments";
+import { readNotes, type NoteStore } from "./notes";
 
 function settingsHas(pkg: OpcPackage, mainPath: string, name: string): boolean {
   const rel = pkg.getRels(mainPath).find((r) => r.type.endsWith("/settings"));
@@ -30,6 +31,9 @@ export interface DocxDocument {
   hasMacros: boolean;
   /** Page colour (hex without #); undefined = leave document.xml's <w:background> as it is. */
   pageColor?: string | null;
+  header: HeaderFooterPart;
+  footer: HeaderFooterPart;
+  notes: NoteStore;
   comments: CommentStore;
   /** Review > Track Changes setting; undefined = leave settings.xml as it is. */
   trackRevisions?: boolean;
@@ -108,8 +112,37 @@ export function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): DocxDoc
     page: readPage(sectPr),
     hasMacros: pkg.list().some((p) => /vbaProject\.bin$/i.test(p)),
     comments: readComments(pkg, mainPath),
+    header: readHeaderFooter(ctx, sectPr, "header"),
+    footer: readHeaderFooter(ctx, sectPr, "footer"),
+    notes: readNotes(pkg, mainPath),
     trackingOnOpen: settingsHas(pkg, mainPath, "trackRevisions"),
   };
+}
+
+export interface HeaderFooterPart {
+  kind: "header" | "footer";
+  /** Package path, or null for one the editor will create. */
+  path: string | null;
+  /** Root start tag (<w:hdr ...>) with its namespace declarations. */
+  rootTag: string;
+  doc: PMNode;
+  changed: boolean;
+}
+
+/** The default header and footer of the document's last section. */
+function readHeaderFooter(ctx: Ctx, sectPr: string | null, kind: "header" | "footer"): HeaderFooterPart {
+  const m = sectPr?.match(new RegExp(`<w:${kind}Reference\\b[^>]*w:type="default"[^>]*/>`)) ?? sectPr?.match(new RegExp(`<w:${kind}Reference\\b(?![^>]*w:type=)[^>]*/>`));
+  const rid = m?.[0].match(/r:id="([^"]+)"/)?.[1];
+  const path = rid ? ctx.pkg.getRelTargetPath(ctx.mainPath, rid) ?? null : null;
+  const text = path ? ctx.pkg.getText(path) : undefined;
+  const empty = { kind, path: null, rootTag: "", doc: schema.nodes.doc.create(null, schema.nodes.paragraph.create()), changed: false };
+  if (!path || !text) return empty;
+  const root = parseXml(text).documentElement;
+  const rootTag = text.match(new RegExp(`<w:${kind === "header" ? "hdr" : "ftr"}\\b[^>]*>`))?.[0] ?? "";
+  const sub: Ctx = { ...ctx, mainPath: path, rw: new RawWriter(rootTag), openComments: new Set(), usedComments: new Set() };
+  const blocks = childElements(root).flatMap((el) => readBlock(sub, el));
+  if (!blocks.length) blocks.push(schema.nodes.paragraph.create());
+  return { kind, path, rootTag, doc: schema.nodes.doc.create(null, blocks), changed: false };
 }
 
 interface Ctx {
@@ -367,7 +400,7 @@ function opaqueRunChild(ctx: Ctx, rPr: Element | undefined, c: Element, marks: r
     const code = parseInt(wAttr(c, "char") ?? "", 16);
     text = Number.isFinite(code) ? String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code) : "";
   } else if (isW(c, "footnoteReference") || isW(c, "endnoteReference")) {
-    text = "*";
+    text = ""; // numbered with a CSS counter, like Word numbers them in order
   } else if (!isW(c, "instrText") && !isW(c, "fldChar")) {
     text = textOf(c);
   }

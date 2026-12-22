@@ -32,6 +32,9 @@ import { FindBar } from "./FindBar";
 import { CommentsPane, type Anchor } from "./CommentsPane";
 import { acceptAll, acceptHere, countChanges, nextChange, rejectAll, rejectHere, trackChangesPlugin, untracked, type TrackConfig } from "./trackChanges";
 import { initialsOf, newParaId, nextCommentId } from "../docx/comments";
+import { nextNoteId, noteReferenceXml, type NoteKind } from "../docx/notes";
+import { HeaderFooterEditor, pageNumberDoc } from "./HeaderFooter";
+import { findToc, headings, insertToc, tocNodes, updateToc } from "./toc";
 import { applyFormat, changeCase, formatMarks, growFont, indentAny, LINE_SPACINGS, paraSpacing, setBorders, setIndentPt, setLineSpacing, setShading, setSpacingPt, sortParagraphs, toggleSpace, type CaseMode } from "./paraFormat";
 import { columnInfo, MARGINS, PAPER_SIZES, pageColorFromDocument, setColumns, setMargins, setOrientation, setPageSize, type ColumnPreset } from "../docx/section";
 import { readPage } from "../docx/import";
@@ -42,7 +45,7 @@ import { linkAt, removeLink, setLink } from "./links";
 import { pictureInsertCommand, resizePicture, selectedImage } from "./pictureCommands";
 import { Icon } from "./phone/icons";
 import { FilePage, loadRecent, rememberRecent } from "./phone/FilePage";
-import { useIsPhone, AppShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconBtn, PhoneIconRow, PhoneShell, Ribbon, ColorGrid, RibbonButton, RibbonGroup, RibbonStack, RibbonRow, ShortcutsDialog, Icon as UiIcon, type CommandDef, type MenuEntry } from "@office/ui";
+import { useIsPhone, AppShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconBtn, PhoneIconRow, PhoneShell, Ribbon, ColorGrid, RibbonButton, RibbonGroup, RibbonStack, RibbonRow, ShortcutsDialog, Dialog, Icon as UiIcon, type CommandDef, type MenuEntry } from "@office/ui";
 import { openExternal, pickImage } from "./files";
 import { baseName, confirmDiscard, isTauri, openPath, pickAndOpen, saveBytes, startupFile } from "./files";
 
@@ -265,6 +268,13 @@ export function App() {
   const [autoSave, setAutoSave] = useState(() => localStorage.getItem("docs.autosave") === "1");
   const [helpOpen, setHelpOpen] = useState(false);
   const [pageInfo, setPageInfo] = useState({ page: 1, pages: 1 });
+  /** Page of each top-level block, from the last layout measurement. */
+  const blockPages = useRef<number[]>([]);
+  const [hfActive, setHfActive] = useState<null | "header" | "footer">(null);
+  const [hfVersion, setHfVersion] = useState(0);
+  const [navPane, setNavPane] = useState(false);
+  const [dark, setDark] = useState(() => localStorage.getItem("docs.dark") === "1");
+  const [noteDialog, setNoteDialog] = useState<null | { kind: NoteKind; id: string | null; text: string }>(null);
   const [pageColor, setPageColorState] = useState<string | null>(null);
   const [showComments, setShowComments] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -391,6 +401,7 @@ export function App() {
       })();
       const kids = Array.from(v.dom.children) as HTMLElement[];
       const top0 = v.dom.getBoundingClientRect().top;
+      blockPages.current = [];
       for (const el of kids) {
         const r = el.getBoundingClientRect();
         const top = r.top - top0;
@@ -400,6 +411,7 @@ export function App() {
           start = top;
         }
         if (caretTop >= top && caretTop <= bottom) caretPage = pages;
+        blockPages.current.push(pages);
         const br = el.querySelector(".w-page-break, [data-sect]");
         if (br || el.hasAttribute("data-sect")) {
           pages++;
@@ -811,7 +823,108 @@ export function App() {
     />
   );
 
+  // ---- v5: headers/footers, references, navigation ---------------------------------
+
+  const pageOf = (pos: number) => {
+    const st = view.current?.state;
+    if (!st) return 1;
+    return blockPages.current[st.doc.resolve(Math.min(pos, st.doc.content.size)).index(0)] ?? 1;
+  };
+  const hfChanged = () => {
+    setDirty(true);
+    setTick((t) => t + 1);
+  };
+  const setHf = (kind: "header" | "footer", doc: import("prosemirror-model").Node | null) => {
+    const part = current.docx[kind];
+    part.doc = doc ?? schema.nodes.doc.create(null, schema.nodes.paragraph.create());
+    part.changed = true;
+    setHfVersion((v) => v + 1);
+    hfChanged();
+  };
+  const pageNumberMenu: MenuEntry[] = [
+    { heading: "Top of Page" },
+    ...(["left", "center", "right"] as const).map((a) => ({ label: `Plain Number (${a})`, onClick: () => setHf("header", pageNumberDoc(a, false)) })),
+    { heading: "Bottom of Page" },
+    ...(["left", "center", "right"] as const).map((a) => ({ label: `Plain Number (${a})`, onClick: () => setHf("footer", pageNumberDoc(a, false)) })),
+    { label: "Page X of Y (center)", onClick: () => setHf("footer", pageNumberDoc("center", true)) },
+    "separator" as const,
+    { label: "Remove Page Numbers", onClick: () => { for (const k of ["header", "footer"] as const) { const p = current.docx[k]; let has = false; p.doc.descendants((n) => void (/PAGE/.test(n.attrs?.xml ?? "") && (has = true))); if (has) setHf(k, null); } } },
+  ];
+  const buildToc = (doc: import("prosemirror-model").Node) => tocNodes(doc, current.docx.styles, pageOf);
+  const tocMenu: MenuEntry[] = [
+    { label: "Automatic Table", description: "Headings 1 to 3, with page numbers", onClick: () => { const st = view.current?.state; if (st) run(insertToc(buildToc(st.doc))); } },
+    { label: "Update Table", disabled: !state || !findToc(state.doc), onClick: () => run(updateToc(buildToc)) },
+    { label: "Remove Table of Contents", disabled: !state || !findToc(state.doc), onClick: () => run((st, d) => { const t = findToc(st.doc); if (!t) return false; if (d) d(st.tr.delete(t.from, t.to)); return true; }) },
+  ];
+  const notes = current.docx.notes;
+  const noteRefs = (kind: NoteKind) => {
+    const ids: string[] = [];
+    state?.doc.descendants((n) => {
+      if (n.type === schema.nodes.opaque_inline) for (const mm of (n.attrs.xml as string).matchAll(new RegExp(`<w:${kind}Reference w:id="([^"]+)"`, "g"))) ids.push(mm[1]);
+      return true;
+    });
+    return ids;
+  };
+  const insertNote = (kind: NoteKind) => setNoteDialog({ kind, id: null, text: "" });
+  const saveNote = () => {
+    if (!noteDialog) return;
+    const { kind, id, text } = noteDialog;
+    if (id) {
+      const n = notes[kind].find((x) => x.id === id);
+      if (n && n.text !== text) {
+        n.text = text;
+        n.xml = null;
+      }
+    } else {
+      const nid = nextNoteId(notes, kind);
+      notes[kind].push({ id: nid, text, xml: null });
+      run((st, d) => {
+        if (d) d(st.tr.replaceSelectionWith(schema.nodes.opaque_inline.create({ xml: noteReferenceXml(kind, nid), text: "", kind: `${kind}Reference` }), false).scrollIntoView());
+        return true;
+      });
+    }
+    notes.dirty = true;
+    setNoteDialog(null);
+    setDirty(true);
+    setTick((t) => t + 1);
+  };
+  const stepNote = (kind: NoteKind) => {
+    const v = view.current;
+    if (!v) return;
+    const here = v.state.selection.to;
+    let target = -1;
+    let first = -1;
+    v.state.doc.descendants((n, pos) => {
+      if (n.type === schema.nodes.opaque_inline && n.attrs.kind === `${kind}Reference`) {
+        if (first < 0) first = pos;
+        if (target < 0 && pos >= here) target = pos;
+      }
+      return true;
+    });
+    const at = target >= 0 ? target : first;
+    if (at >= 0) {
+      v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, at + 1)).scrollIntoView());
+      v.focus();
+    }
+  };
+  const footList = (kind: NoteKind) => {
+    const refs = noteRefs(kind);
+    return refs.map((id, i) => ({ n: i + 1, note: notes[kind].find((x) => x.id === id) })).filter((x) => x.note);
+  };
+  const navHeadings = navPane && state ? headings(state.doc, current.docx.styles) : [];
+  const exportPdf = () => {
+    if (phone) {
+      setInfo("Printing and PDF export work in the Windows app.");
+      return;
+    }
+    setInfo("In the print window, choose “Microsoft Print to PDF” or “Save as PDF” as the printer.");
+    setTimeout(() => window.print(), 50);
+  };
+
   actionsRef.current = {
+    insertFootnote: () => insertNote("footnote"),
+    exportPdf,
+    insertEndnote: () => insertNote("endnote"),
     toggleTracking,
     newComment,
     subscript: K.sub.run,
@@ -1138,6 +1251,17 @@ export function App() {
               </RibbonGroup>
               <RibbonGroup label="Illustrations">{rb(K.picture, { large: true })}</RibbonGroup>
               <RibbonGroup label="Links">{rb(K.link, { large: true })}</RibbonGroup>
+              <RibbonGroup label="Header & Footer">
+                <RibbonButton large label="Header" icon="headerFooter" menu={[
+                  { label: "Edit Header", onClick: () => setHfActive("header") },
+                  { label: "Remove Header", onClick: () => setHf("header", null) },
+                ]} />
+                <RibbonButton large label="Footer" icon="headerFooter" menu={[
+                  { label: "Edit Footer", onClick: () => setHfActive("footer") },
+                  { label: "Remove Footer", onClick: () => setHf("footer", null) },
+                ]} />
+                <RibbonButton large label="Page Number" icon="numbering" menu={pageNumberMenu} />
+              </RibbonGroup>
               <RibbonGroup label="Text">
                 <RibbonButton large label="Date & Time" icon="calendar" menu={dateFormats().map((f) => ({ label: f, onClick: () => run(insertText(f)) }))} />
                 {rb(K.lineBreak, { large: true })}
@@ -1185,6 +1309,28 @@ export function App() {
                   <span className="docs-num-head">Spacing</span>
                   {numInput("Before", spacing.before, (v) => run(setSpacingPt("before", v)))}
                   {numInput("After", spacing.after, (v) => run(setSpacingPt("after", v)))}
+                </RibbonStack>
+              </RibbonGroup>
+            </>
+          ),
+        },
+        {
+          id: "references",
+          label: "References",
+          content: (
+            <>
+              <RibbonGroup label="Table of Contents">
+                <RibbonButton large label="Table of Contents" icon="numbering" menu={tocMenu} />
+                <RibbonButton label="Update Table" icon="check" disabled={!state || !findToc(state.doc)} onClick={() => run(updateToc(buildToc))} />
+              </RibbonGroup>
+              <RibbonGroup label="Footnotes">
+                <RibbonButton large label="Insert Footnote" icon="superscript" title="Insert Footnote (Ctrl+Alt+F)" onClick={() => insertNote("footnote")} />
+                <RibbonStack rows={2}>
+                  <RibbonButton label="Insert Endnote" icon="superscript" title="Insert Endnote (Ctrl+Alt+D)" onClick={() => insertNote("endnote")} />
+                  <RibbonButton label="Next Footnote" icon="chevronDown" menu={[
+                    { label: "Next Footnote", onClick: () => stepNote("footnote") },
+                    { label: "Next Endnote", onClick: () => stepNote("endnote") },
+                  ]} />
                 </RibbonStack>
               </RibbonGroup>
             </>
@@ -1257,9 +1403,11 @@ export function App() {
                 <RibbonButton large label="Focus" icon="fit" pressed={focusMode} title="Focus: hide everything but the document (Esc to leave)" onClick={() => setFocusMode(true)} />
               </RibbonGroup>
               <RibbonGroup label="Show">
-                <RibbonStack rows={2}>
+                <RibbonStack rows={3}>
                   <label className="docs-check"><input type="checkbox" checked={gridlines} onChange={(e) => setGridlines(e.target.checked)} /> Gridlines</label>
                   <label className="docs-check"><input type="checkbox" checked={showMarks} onChange={(e) => setShowMarks(e.target.checked)} /> Formatting marks</label>
+                  <label className="docs-check"><input type="checkbox" checked={navPane} onChange={(e) => setNavPane(e.target.checked)} /> Navigation Pane</label>
+                  <label className="docs-check"><input type="checkbox" checked={dark} onChange={(e) => { setDark(e.target.checked); localStorage.setItem("docs.dark", e.target.checked ? "1" : "0"); }} /> Dark Mode</label>
                 </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Zoom">
@@ -1309,6 +1457,15 @@ export function App() {
     { label: "Keyboard Shortcuts", icon: "keyboard", shortcut: "F1", keywords: "help keys", run: () => setHelpOpen(true) },
     { label: "Format Painter", icon: "formatPainter", run: () => { const st = view.current?.state; if (st) setPainter({ marks: formatMarks(st), sticky: false }); } },
     { label: "Focus", icon: "fit", keywords: "distraction full screen", run: () => setFocusMode(true) },
+    { label: "Insert Footnote", icon: "superscript", shortcut: "Ctrl+Alt+F", keywords: "reference note", run: () => actionsRef.current.insertFootnote?.() },
+    { label: "Insert Endnote", icon: "superscript", shortcut: "Ctrl+Alt+D", keywords: "reference note", run: () => actionsRef.current.insertEndnote?.() },
+    { label: "Table of Contents", icon: "numbering", keywords: "toc contents references", run: () => { const st = view.current?.state; if (st) run(insertToc(tocNodes(st.doc, current.docx.styles, (p) => blockPages.current[st.doc.resolve(p).index(0)] ?? 1))); } },
+    { label: "Navigation Pane", icon: "menu", keywords: "headings outline", run: () => setNavPane((v) => !v) },
+    { label: "Dark Mode", icon: "settings", keywords: "theme night", run: () => setDark((v) => !v) },
+    { label: "Edit Header", icon: "headerFooter", run: () => setHfActive("header") },
+    { label: "Edit Footer", icon: "headerFooter", run: () => setHfActive("footer") },
+    { label: "Print", icon: "print", shortcut: "Ctrl+P", run: () => window.print() },
+    { label: "Export as PDF", icon: "pdf", keywords: "save pdf", run: () => actionsRef.current.exportPdf?.() },
     { label: "New document", icon: "new", keywords: "blank create", run: () => void doNew() },
     { label: "Open", icon: "open", keywords: "file", run: () => void doOpen() },
     { label: "Save", icon: "save", run: () => void doSave() },
@@ -1556,13 +1713,42 @@ export function App() {
       )}
       {current.docx.hasMacros && <div className="notice">This document contains macros. They are kept when you save; running them is coming in a later version.</div>}
       <div className="docs-workspace">
+      {navPane && (
+        <nav className="docs-nav" aria-label="Navigation">
+          <header>
+            <strong>Navigation</strong>
+            <button className="docs-x" aria-label="Close navigation" onClick={() => setNavPane(false)}>×</button>
+          </header>
+          {navHeadings.length === 0 && <p className="docs-empty">Use heading styles to list them here.</p>}
+          {navHeadings.map((h) => (
+            <button key={h.pos} className={`docs-nav-item l${Math.min(h.level, 4)}`} onClick={() => { const v = view.current; if (!v) return; v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, h.pos + 1)).scrollIntoView()); v.focus(); }}>
+              {h.text}
+            </button>
+          ))}
+        </nav>
+      )}
       <main className="canvas" onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
         <div
           className={`page markup-${markup}${showMarks ? " show-marks" : ""}${gridlines ? " gridlines" : ""}`}
           style={{ ...pageStyle, zoom, background: pageColor ? `#${pageColor}` : undefined, ...(cols.num > 1 ? ({ "--cols": cols.num } as React.CSSProperties) : {}) }}
           data-cols={cols.num > 1 ? cols.num : undefined}
         >
-          <div ref={mount} />
+          {!phone && <HeaderFooterEditor part={current.docx.header} version={hfVersion} active={hfActive === "header"} onFocus={() => setHfActive("header")} onChange={hfChanged} />}
+          <div ref={mount} onFocus={() => setHfActive(null)} />
+          {(["footnote", "endnote"] as const).map((kind) => {
+            const list = footList(kind);
+            if (!list.length) return null;
+            return (
+              <div key={kind} className={`docs-notes docs-${kind}s`}>
+                {list.map(({ n, note }) => (
+                  <div key={note!.id} className="docs-note" onClick={() => setNoteDialog({ kind, id: note!.id, text: note!.text })} title="Click to edit">
+                    <sup>{kind === "endnote" ? toRoman(n) : n}</sup> {note!.text}
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+          {!phone && <HeaderFooterEditor part={current.docx.footer} version={hfVersion} active={hfActive === "footer"} onFocus={() => setHfActive("footer")} onChange={hfChanged} />}
         </div>
       </main>
       {commentsPane}
@@ -1572,7 +1758,7 @@ export function App() {
   );
 
   return (
-    <div className={`app docs-app ${phone ? "phone" : ""} ${focusMode ? "docs-focus" : ""}`} style={{ "--accent": ACCENT } as React.CSSProperties}>
+    <div className={`app docs-app ${phone ? "phone" : ""} ${focusMode ? "docs-focus" : ""} ${dark ? "docs-dark" : ""}`} style={{ "--accent": ACCENT } as React.CSSProperties}>
       <style>{css}</style>
       {phone ? (
         <PhoneShell
@@ -1632,6 +1818,18 @@ export function App() {
           onClose={() => setHelpOpen(false)}
         />
       )}
+      {noteDialog && (
+        <Dialog
+          title={`${noteDialog.id ? "Edit" : "Insert"} ${noteDialog.kind === "footnote" ? "Footnote" : "Endnote"}`}
+          onClose={() => setNoteDialog(null)}
+          actions={[
+            { label: "Cancel", onClick: () => setNoteDialog(null) },
+            { label: noteDialog.id ? "Save" : "Insert", primary: true, onClick: saveNote },
+          ]}
+        >
+          <textarea className="docs-note-input" autoFocus value={noteDialog.text} placeholder="Note text" onChange={(e) => setNoteDialog({ ...noteDialog, text: e.target.value })} />
+        </Dialog>
+      )}
       {linkDialog && (
         <LinkDialog
           initialHref={linkDialog.href}
@@ -1671,6 +1869,10 @@ export function App() {
           onOpenRecent={(r) => void doOpen(r.path)}
           onSave={() => void doSave()}
           onSaveAs={() => void doSave(true)}
+          extra={phone ? [] : [
+            { label: "Print", icon: <UiIcon name="print" size={20} />, onClick: () => setTimeout(() => window.print(), 50) },
+            { label: "Export as PDF", icon: <UiIcon name="pdf" size={20} />, onClick: exportPdf },
+          ]}
           status={`${current.name} · ${dirty ? "Unsaved changes" : "Saved"}`}
         />
       )}
@@ -1709,4 +1911,14 @@ function TablePicker({ onPick }: { onPick: (rows: number, cols: number) => void 
       </div>
     </div>
   );
+}
+
+function toRoman(n: number): string {
+  const r: [number, string][] = [[10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]];
+  let out = "";
+  for (const [v, s] of r) while (n >= v) {
+    out += s;
+    n -= v;
+  }
+  return out;
 }

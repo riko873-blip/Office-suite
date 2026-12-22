@@ -4,6 +4,8 @@ import type { DocxDocument } from "./import";
 import { allocateNewLists, NEW_BULLET, NEW_DECIMAL } from "./numbering";
 import type { PropList } from "./schema";
 import { writeComments } from "./comments";
+import { writeNotes } from "./notes";
+import type { HeaderFooterPart } from "./import";
 import { EMU_PER_PX, getPicture, resizeDrawingXml, writeNewPicture } from "./pictures";
 
 // Child order required by the WordprocessingML schema. Word refuses files
@@ -59,6 +61,8 @@ interface ExportCtx {
   usedComments: Set<string>;
   /** Next w:id for <w:ins>/<w:del>. */
   revId: number;
+  /** Part being written (document.xml, or a header/footer), for relationships. */
+  partPath: string;
 }
 
 /**
@@ -88,13 +92,16 @@ export function exportDocx(d: DocxDocument, doc: PMNode): Uint8Array {
     commentEnds: new Map(),
     usedComments: new Set(),
     revId: 9000,
+    partPath: mainPath,
   };
   commentBounds(doc, ctx);
 
   let body = "";
   doc.forEach((block) => (body += writeBlock(ctx, block)));
   if (doc.lastChild?.type.name === "table") body += "<w:p/>";
-  if (d.sectPr) body += d.sectPr;
+  let sectPr = d.sectPr;
+  for (const hf of [d.header, d.footer]) if (hf?.changed) sectPr = writeHeaderFooter(ctx, hf, sectPr);
+  if (sectPr) body += sectPr;
 
   const text = pkg.getText(mainPath)!;
   const open = text.match(/<w:body\b[^>]*>/);
@@ -109,6 +116,11 @@ export function exportDocx(d: DocxDocument, doc: PMNode): Uint8Array {
   }
   if (d.pageColor !== undefined) out = writePageColor(pkg, mainPath, out, d.pageColor);
   if (d.comments) writeComments(pkg, mainPath, d.comments, ctx.usedComments);
+  if (d.notes) {
+    const used = { footnote: new Set<string>(), endnote: new Set<string>() };
+    for (const m of body.matchAll(/<w:(footnote|endnote)Reference w:id="([^"]+)"/g)) used[m[1] as "footnote" | "endnote"].add(m[2]);
+    writeNotes(pkg, mainPath, d.notes, used);
+  }
   if (d.trackRevisions !== undefined) writeTrackRevisions(pkg, mainPath, d.trackRevisions);
   pkg.setText(mainPath, out);
   return pkg.save();
@@ -266,7 +278,7 @@ function imageXml(ctx: ExportCtx, node: PMNode): string {
   if (a.newId) {
     const pic = getPicture(a.newId);
     if (!pic) return "";
-    return writeNewPicture(ctx.pkg, ctx.d.mainPath, pic, w, h, nextDocPrId(ctx), a.alt ?? "");
+    return writeNewPicture(ctx.pkg, ctx.partPath, pic, w, h, nextDocPrId(ctx), a.alt ?? "");
   }
   // Unchanged size: write the original XML byte for byte.
   if (a.cx == null || Math.round(a.cx / EMU_PER_PX) === w) {
@@ -278,7 +290,7 @@ function imageXml(ctx: ExportCtx, node: PMNode): string {
 /** docPr ids must be unique in the document; start above any already used. */
 function nextDocPrId(ctx: ExportCtx): number {
   if (ctx.docPrSeq === undefined) {
-    const text = ctx.pkg.getText(ctx.d.mainPath) ?? "";
+    const text = ctx.pkg.getText(ctx.partPath) ?? "";
     ctx.docPrSeq = Math.max(0, ...[...text.matchAll(/<wp:docPr\b[^>]*\bid="(\d+)"/g)].map((m) => Number(m[1])));
   }
   return ++ctx.docPrSeq;
@@ -288,7 +300,7 @@ function hyperlinkAttrs(ctx: ExportCtx, link: Mark): string {
   if (link.attrs.hAttrs) return link.attrs.hAttrs;
   if (link.attrs.anchor) return ` w:anchor="${escapeAttr(link.attrs.anchor)}"`;
   if (link.attrs.href) {
-    const id = ctx.pkg.addRel(ctx.d.mainPath, REL.hyperlink, link.attrs.href, true);
+    const id = ctx.pkg.addRel(ctx.partPath, REL.hyperlink, link.attrs.href, true);
     return ` r:id="${id}"`;
   }
   return "";
@@ -408,4 +420,50 @@ function writeTrackRevisions(pkg: OpcPackage, mainPath: string, on: boolean): vo
   const before = settings.match(/<w:(?:doNotTrackMoves|doNotTrackFormatting|documentProtection|autoFormatOverride|styleLockTheme|styleLockQFSet|defaultTabStop)\b/);
   const out = before && before.index !== undefined ? settings.slice(0, before.index) + "<w:trackRevisions/>" + settings.slice(before.index) : settings.replace(/(<w:settings\b[^>]*>)/, "$1<w:trackRevisions/>");
   pkg.setText(path, out);
+}
+
+const HF = {
+  header: { root: "w:hdr", rel: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", ct: "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml" },
+  footer: { root: "w:ftr", rel: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer", ct: "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml" },
+};
+
+/** Write an edited header/footer part; returns the sectPr, with a reference added for a new part. */
+function writeHeaderFooter(ctx: ExportCtx, hf: HeaderFooterPart, sectPr: string | null): string | null {
+  const info = HF[hf.kind];
+  let path = hf.path;
+  if (!path) {
+    let n = 1;
+    while (ctx.pkg.has(`word/${hf.kind}${n}.xml`)) n++;
+    path = `word/${hf.kind}${n}.xml`;
+  }
+  const sub: ExportCtx = { ...ctx, partPath: path, inlineIdx: 0, commentStarts: new Map(), commentEnds: new Map() };
+  let body = "";
+  hf.doc.forEach((b) => (body += writeBlock(sub, b)));
+  if (hf.doc.lastChild?.type.name !== "paragraph") body += "<w:p/>";
+  ctx.revId = sub.revId;
+  const end = `</${info.root}>`;
+  const old = hf.path ? ctx.pkg.getText(hf.path) : undefined;
+  if (old && hf.rootTag) {
+    const start = old.indexOf(hf.rootTag) + hf.rootTag.length;
+    const close = old.lastIndexOf(end);
+    ctx.pkg.setText(path, old.slice(0, start) + body + old.slice(close));
+    return sectPr;
+  }
+  const rootTag = `<${info.root} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">`;
+  ctx.pkg.setText(path, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${rootTag}${body}${end}`);
+  ctx.pkg.setOverride(path, info.ct);
+  const rid = ctx.pkg.addRel(ctx.d.mainPath, info.rel, path.replace(/^word\//, ""));
+  const ref = `<w:${hf.kind}Reference w:type="default" r:id="${rid}"/>`;
+  let s = sectPr ?? '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
+  if (/^<w:sectPr\b[^>]*\/>$/.test(s)) s = s.replace(/\/>$/, "></w:sectPr>");
+  // headerReferences first, then footerReferences, then the rest.
+  const refs = [...s.matchAll(/<w:(?:headerReference|footerReference)\b[^>]*\/>/g)];
+  const lastHeader = [...s.matchAll(/<w:headerReference\b[^>]*\/>/g)].pop();
+  let at: number;
+  if (hf.kind === "header") at = lastHeader ? lastHeader.index! + lastHeader[0].length : s.indexOf(">") + 1;
+  else {
+    const last = refs.pop();
+    at = last ? last.index! + last[0].length : s.indexOf(">") + 1;
+  }
+  return s.slice(0, at) + ref + s.slice(at);
 }

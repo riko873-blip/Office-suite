@@ -236,3 +236,46 @@ body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; color: #
 .docs-draft textarea { width: 100%; min-height: 60px; box-sizing: border-box; resize: vertical; }
 .docs-draft div { display: flex; gap: 6px; margin-top: 6px; }
 .docs-draft button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* ---- v5: headers/footers, notes, navigation, dark mode, print ---- */
+.page { position: relative; }
+.docs-hf { position: relative; border: 1px dashed transparent; margin: -40px 0 30px; min-height: 22px; font-size: 10pt; color: #444; opacity: .75; }
+.docs-hf.docs-footer { margin: 30px 0 -40px; }
+.docs-hf:hover { border-color: #c5cfdd; }
+.docs-hf.active { border-color: var(--accent); opacity: 1; }
+.docs-hf.empty:not(.active) .ProseMirror-host { min-height: 18px; }
+.docs-hf .ProseMirror { outline: none; white-space: pre-wrap; }
+.docs-hf-label { position: absolute; left: -2px; top: -16px; font-size: 10px; color: var(--accent); background: #fff; padding: 0 4px; display: none; }
+.docs-hf.active .docs-hf-label, .docs-hf:hover .docs-hf-label { display: block; }
+.page .ProseMirror { counter-reset: fn en; }
+.page .ProseMirror .w-opaque-footnoteReference::after { counter-increment: fn; content: counter(fn); vertical-align: super; font-size: 70%; color: var(--accent); }
+.page .ProseMirror .w-opaque-endnoteReference::after { counter-increment: en; content: counter(en, lower-roman); vertical-align: super; font-size: 70%; color: var(--accent); }
+.docs-notes { border-top: 1px solid #bbb; width: 35%; padding-top: 4px; margin-top: 24px; font-size: 9.5pt; }
+.docs-notes.docs-endnotes { width: 100%; border-top-style: double; }
+.docs-note { cursor: pointer; padding: 1px 0; width: max-content; max-width: 100%; }
+.docs-notes .docs-note { white-space: pre-wrap; }
+.docs-notes:not(.docs-endnotes) { width: auto; }
+.docs-note:hover { background: #f1f5fb; }
+.docs-note-input { width: min(480px, 80vw); min-height: 90px; font: inherit; padding: 6px 8px; border: 1px solid #c8c8c8; border-radius: 4px; box-sizing: border-box; }
+.docs-nav { width: 240px; flex-shrink: 0; border-right: 1px solid #ddd; background: #fafafa; overflow: auto; padding: 8px 6px; font-size: 13px; }
+.docs-nav header { display: flex; justify-content: space-between; align-items: center; padding: 0 4px 6px; }
+.docs-nav-item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 5px 6px; border-radius: 4px; cursor: pointer; font: inherit; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.docs-nav-item:hover { background: #e8eef8; }
+.docs-nav-item.l2 { padding-left: 18px; } .docs-nav-item.l3 { padding-left: 30px; } .docs-nav-item.l4 { padding-left: 42px; font-size: 12px; }
+.phone .docs-nav { position: absolute; inset: 0; width: auto; z-index: 20; }
+.docs-dark { --chrome: #262626; --bg: #1f1f1f; --panel: #303030; --border: #4a4a4a; --divider: #444; --text: #ececec; --muted: #b0b0b0; --hover: #3a3a3a; --pressed: #454545; --selected: color-mix(in srgb, var(--accent) 35%, #303030); color-scheme: dark; color: var(--text); }
+.docs-dark .os-shell, .docs-dark .os-titlebar, .docs-dark .os-statusbar { color: var(--text); }
+.docs-dark .canvas { background: #1f1f1f; }
+.docs-dark .docs-comments, .docs-dark .docs-nav { background: #262626; color: #ddd; border-color: #444; }
+.docs-dark .docs-thread { background: #303030; border-color: #444; }
+.docs-dark .os-select, .docs-dark .docs-num input { background: #3a3a3a; color: #eee; border-color: #555; }
+@media print {
+  .os-titlebar, .os-ribbon, .os-statusbar, .docs-comments, .docs-nav, .docs-focus-exit, .notice, .error, .os-phone-top, .os-phone-bar { display: none !important; }
+  .canvas { overflow: visible !important; background: #fff !important; padding: 0 !important; }
+  .page { box-shadow: none !important; margin: 0 !important; zoom: 1 !important; max-width: none !important; padding: 0 !important; }
+  .docs-hf { opacity: 1; border: 0 !important; margin: 0 0 12px; }
+  .docs-hf.empty { display: none; }
+  .page .ProseMirror .w-page-break { break-after: page; border: 0; }
+  .page .ProseMirror .w-page-break::after, .docs-hf-label { display: none !important; }
+  .w-comment { background: none !important; border: 0 !important; }
+}

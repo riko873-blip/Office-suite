@@ -36,6 +36,8 @@ export function FilePage(props: {
   onOpenRecent: (r: RecentFile) => void;
   onSave: () => void;
   onSaveAs: () => void;
+  /** Extra rows (Print, Export as PDF...). */
+  extra?: { label: string; icon: React.ReactNode; onClick: () => void }[];
   status: string;
 }) {
   const recent = loadRecent();
@@ -58,6 +60,9 @@ export function FilePage(props: {
           <button className="fp-row" onClick={act(props.onOpen)}><span className="rb-icon">{Icon.open}</span>Open</button>
           <button className="fp-row" onClick={act(props.onSave)}><span className="rb-icon">{Icon.save}</span>Save</button>
           <button className="fp-row" onClick={act(props.onSaveAs)}><span className="rb-icon">{Icon.saveAs}</span>Save a copy</button>
+          {props.extra?.map((x) => (
+            <button key={x.label} className="fp-row" onClick={act(x.onClick)}><span className="rb-icon">{x.icon}</span>{x.label}</button>
+          ))}
         </div>
         <h3 className="fp-h">Recent</h3>
         {recent.length === 0 && <div className="fp-empty">Documents you open or save will appear here.</div>}
