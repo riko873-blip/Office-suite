@@ -5,6 +5,7 @@ export { readXlsx } from "./read";
 export { writeXlsx, type WriteOptions } from "./write";
 export { WorkbookSession, type MacroResult } from "./session";
 export { ExcelApp, type ExcelServices } from "./om/app";
-export { RangeObj, cellText, cellToVba, vbaToCell, parseInput } from "./om/range";
+export { RangeObj, cellText, cellToVba, vbaToCell, parseInput, setDynamic } from "./om/range";
 export { shiftAxis, shiftBlock, clearRange } from "./ops";
 export { XL } from "./om/constants";
+export { shiftFormula, fromFileFormula, toFileFormula, toEngineFormula } from "./formula-text";

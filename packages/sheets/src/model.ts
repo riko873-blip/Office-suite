@@ -16,6 +16,12 @@ export interface Cell {
   v: CellValue;
   /** Formula text without the leading "=" (A1 style). */
   f?: string;
+  /**
+   * Array formula: the range its result fills (A1 style, e.g. "B2:B9"). Set
+   * for dynamic-array formulas typed in the app and t="array" formulas read
+   * from a file. Undefined for ordinary formulas.
+   */
+  fa?: string;
   /** Style index into the workbook's StyleTable. */
   s: number;
   /** Value was stored as a date (number shown with a date format). Only informational. */
@@ -155,6 +161,7 @@ export class Worksheet {
     const c = this.ensureCell(row, col);
     c.v = v;
     c.f = formula;
+    this.workbook.noteCell(this, row, col);
     this.workbook.markDirty(this);
   }
 
@@ -293,8 +300,11 @@ export class Workbook {
   onChange?: (sheet: Worksheet) => void;
   /** Hook for the formula engine: a formula was entered into a cell. */
   onFormula?: (ws: Worksheet, row: number, col: number) => void;
-  /** Hook for the formula engine: recalculate everything. */
-  recalc?: () => void;
+  /** The formula engine, attached once the workbook has a formula (see Workbook.calcFactory). */
+  calc?: CalcHooks;
+  /** Set by the app to enable formula calculation for every workbook it opens or creates. */
+  static calcFactory?: (wb: Workbook) => CalcHooks;
+  private noted = false;
 
   addSheet(name: string, index = this.sheets.length): Worksheet {
     if (this.sheet(name)) throw new Error(`A sheet named '${name}' already exists`);
@@ -332,6 +342,52 @@ export class Workbook {
 
   markDirty(ws: Worksheet): void {
     this.dirty.add(ws);
+    // A change we were told about cell by cell can be recalculated incrementally;
+    // anything else (formatting, structure, sheets) needs a full resync.
+    if (this.calc) {
+      if (this.noted) this.noted = false;
+      else this.calc.markFull();
+    }
     this.onChange?.(ws);
   }
+
+  /** A cell's value or formula is about to be reported through markDirty. */
+  noteCell(ws: Worksheet, row: number, col: number): void {
+    if (!this.calc) return;
+    this.calc.noteCell(ws, row, col);
+    this.noted = true;
+  }
+
+  /** A formula was entered: make sure the engine is attached. */
+  formulaEntered(ws: Worksheet, row: number, col: number): void {
+    this.attachCalc();
+    this.onFormula?.(ws, row, col);
+  }
+
+  /** Attach the formula engine if the app provides one. Returns whether formulas calculate. */
+  attachCalc(): boolean {
+    if (!this.calc && Workbook.calcFactory) {
+      this.calc = Workbook.calcFactory(this);
+    }
+    return !!this.calc;
+  }
+
+  /** Bring formula results up to date (Application.Calculate, reading a formula cell). */
+  recalc(): void {
+    this.calc?.ensureFresh();
+  }
+
+  hasFormulas(): boolean {
+    for (const ws of this.sheets) for (const c of ws.cells.values()) if (c.f) return true;
+    return false;
+  }
+}
+
+/** What the workbook needs from a formula engine. */
+export interface CalcHooks {
+  noteCell(ws: Worksheet, row: number, col: number): void;
+  markFull(): void;
+  ensureFresh(): void;
+  /** Evaluate a formula (without "=") on a sheet, for Application.Evaluate. */
+  evaluate(ws: Worksheet, formula: string): CellValue | CellValue[][];
 }

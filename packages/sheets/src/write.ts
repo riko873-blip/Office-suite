@@ -1,3 +1,4 @@
+import { toFileFormula } from "./formula-text";
 import { strToU8, zipSync } from "fflate";
 import { OpcPackage, escapeAttr } from "@office/ooxml";
 import { BUILTIN_FORMATS } from "@office/numfmt";
@@ -157,7 +158,7 @@ class SharedStrings {
 function cellXml(row: number, col: number, c: Cell, sst: SharedStrings): string {
   const r = formatCell(row, col);
   const s = c.s ? ` s="${c.s}"` : "";
-  const f = c.f && !c.f.startsWith("\u0000") ? `<f>${esc(c.f)}</f>` : "";
+  const f = c.f && !c.f.startsWith("\u0000") ? (c.fa ? `<f t="array" ref="${c.fa}">${esc(toFileFormula(c.f))}</f>` : `<f>${esc(toFileFormula(c.f))}</f>`) : "";
   const v = c.v;
   if (v === undefined) return f ? `<c r="${r}"${s}>${f}</c>` : `<c r="${r}"${s}/>`;
   if (typeof v === "number") {

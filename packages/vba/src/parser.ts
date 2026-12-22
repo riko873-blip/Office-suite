@@ -705,6 +705,11 @@ export class Parser {
           if (RESERVED.has(w) || BLOCK_END.has(w)) this.err("Expected expression");
         }
         this.p++;
+        // Excel shorthand: [A1], [Sheet1!A1:B2], [Total] evaluate on the host
+        // (a bracketed name that is a plain identifier stays a name when declared).
+        if (t.bracketed && (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(t.text) || /^\$?[A-Za-z]{1,3}\$?\d+$/.test(t.text))) {
+          return { k: "call", target: { k: "name", name: "Evaluate", line }, args: [{ e: { k: "str", v: t.text } }], line };
+        }
         return { k: "name", name: t.text, line };
       }
       default:

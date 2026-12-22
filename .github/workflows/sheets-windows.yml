@@ -3,10 +3,10 @@ name: Sheets (Windows installer)
 on:
   push:
     branches: [main]
-    paths: ["apps/sheets/**", "packages/sheets/**", "packages/vba/**", "packages/numfmt/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/sheets-windows.yml"]
+    paths: ["apps/sheets/**", "packages/sheets/**", "packages/vba/**", "packages/numfmt/**", "packages/formula/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/sheets-windows.yml"]
     tags: ["sheets-v*"]
   pull_request:
-    paths: ["apps/sheets/**", "packages/sheets/**", "packages/vba/**", "packages/numfmt/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/sheets-windows.yml"]
+    paths: ["apps/sheets/**", "packages/sheets/**", "packages/vba/**", "packages/numfmt/**", "packages/formula/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/sheets-windows.yml"]
   workflow_dispatch:
 
 permissions:
@@ -21,8 +21,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @office/ooxml --filter @office/numfmt --filter @office/vba --filter @office/sheets --filter @office/ui --filter @office/sheets-app typecheck
-      - run: pnpm --filter @office/numfmt --filter @office/vba --filter @office/sheets test
+      - run: pnpm --filter @office/ooxml --filter @office/numfmt --filter @office/vba --filter @office/sheets --filter @office/formula --filter @office/ui --filter @office/sheets-app typecheck
+      - run: pnpm --filter @office/numfmt --filter @office/vba --filter @office/sheets --filter @office/formula test
 
   build:
     needs: test

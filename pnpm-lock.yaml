@@ -10,6 +10,9 @@ importers:
 
   apps/sheets:
     dependencies:
+      '@office/formula':
+        specifier: workspace:*
+        version: link:../../packages/formula
       '@office/numfmt':
         specifier: workspace:*
         version: link:../../packages/numfmt
@@ -62,6 +65,31 @@ importers:
       vite:
         specifier: ^7.1.5
         version: 7.3.8(@types/node@22.20.8)
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@22.20.8)
+
+  packages/formula:
+    dependencies:
+      '@office/sheets':
+        specifier: workspace:*
+        version: link:../sheets
+    devDependencies:
+      '@office/ooxml':
+        specifier: workspace:*
+        version: link:../ooxml
+      '@office/vba':
+        specifier: workspace:*
+        version: link:../vba
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+      '@xmldom/xmldom':
+        specifier: ^0.9.8
+        version: 0.9.12
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
       vitest:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@22.20.8)
