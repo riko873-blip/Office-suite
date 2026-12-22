@@ -432,6 +432,18 @@ export function paint(ctx: CanvasRenderingContext2D, ws: Worksheet, geom: SheetG
       drawCellText(ctx, ws, geom, m.r1, m.c1, styles.get(cell.s), box, m.c2, m.c1, true);
     }
 
+    // Note indicators (red triangle in the top-right corner)
+    if (ws.notes.size) {
+      ctx.fillStyle = "#c4314b";
+      const t = 6 / z;
+      for (const k of ws.notes.keys()) {
+        const r = Math.floor(k / 16384), c = (k % 16384) + 1;
+        if (r < vr.r1 || r > vr.r2 || c < vr.c1 || c > vr.c2 || !geom.cols.size(c) || !geom.rows.size(r)) continue;
+        const xr = X(c + 1) - 1 / z, yt = Y(r);
+        ctx.beginPath(); ctx.moveTo(xr - t, yt); ctx.lineTo(xr, yt); ctx.lineTo(xr, yt + t); ctx.closePath(); ctx.fill();
+      }
+    }
+
     // Shapes
     for (const s of ws.shapes) drawShape(ctx, s, s === opts.hoverShape);
 

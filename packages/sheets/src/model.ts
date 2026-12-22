@@ -74,6 +74,11 @@ export interface Shape {
   placement?: number;
 }
 
+export interface Note {
+  text: string;
+  author?: string;
+}
+
 export interface PageSetup {
   orientation?: "portrait" | "landscape";
   paperSize?: number;
@@ -123,6 +128,8 @@ export class Worksheet {
   view: SheetView = { showGridLines: true, zoom: 100, frozenRows: 0, frozenCols: 0 };
   pageSetup: PageSetup = {};
   autoFilter?: RangeRef;
+  /** Cell notes (Excel "Notes", formerly comments), keyed by cellKey. */
+  notes = new Map<number, Note>();
   /** Raw XML of worksheet elements we don't model yet, re-emitted on save (keyed by element name). */
   preserved = new Map<string, string>();
   /** Relationship parts referenced by preserved XML (hyperlinks, drawings...). */

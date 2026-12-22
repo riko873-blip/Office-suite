@@ -5,7 +5,7 @@ import {
 } from "@office/ui";
 import {
   Workbook, WorkbookSession, cellKey, cellText, clearRange, formatRange, keyCol, keyRow, parseRange,
-  pointsToWidth, setDynamic, shiftAxis, shiftFormula, vbaToCell, writeXlsx, MAX_COLS, MAX_ROWS,
+  pointsToWidth, quoteSheet, colToLetters, setDynamic, shiftAxis, shiftBlock, shiftFormula, vbaToCell, writeXlsx, MAX_COLS, MAX_ROWS,
   type Cell, type MacroResult, type RangeRef, type Shape, type Style, type Worksheet,
 } from "@office/sheets";
 import { Grid, autoFitWidth, editTextOf, expandMerges, type EditState, type GridHandle } from "../grid/Grid";
@@ -15,9 +15,10 @@ import { makeServices } from "../host";
 import { FUNCTION_NAMES } from "./functions";
 import { FN_CATEGORIES, MORE_CATEGORIES } from "./fncats";
 import { CELL_STYLES, I, cellMenu, commandList, desktopTabs, tabMenu, type Actions, type AggFn, type BorderKind, type ClearKind, type FreezeKind } from "./ribbon";
-import { FindDialog, FormatCellsDialog, InfoDialog, InputDialog, ListDialog, ZoomDialog, type FindApi } from "./dialogs";
+import { FindDialog, FormatCellsDialog, InfoDialog, InputDialog, ListDialog, NoteDialog, SpellDialog, ZoomDialog, type FindApi } from "./dialogs";
 import { Backstage, type BackstagePage } from "./office/Backstage";
-import { adjustDecimals, compareForSort, currentRegion, cellMatches, findNext, hasHeader, renameSheetInFormula, replaceIn, SHORTCUTS } from "./sheetops";
+import { adjustDecimals, compareForSort, currentRegion, cellMatches, findNext, hasHeader, renameSheetInFormula, replaceIn, toggleAnchor, SHORTCUTS } from "./sheetops";
+import { addUserWord, loadSpeller, spellingIssues } from "./spell";
 import "./office/office.css";
 import { confirmDiscard, isTauri, openPath, pickAndOpen, saveBytes, startupFile } from "./files";
 
@@ -377,6 +378,7 @@ export function App() {
   const activeStyle: Style = wb.styles.get(ws.styleAt(sel.active.row, sel.active.col));
 
   const applyStyle = (fn: (s: Style) => Style) => {
+    lastCmd.current = () => applyStyle(fn);
     const s = selRef.current;
     pushUndo(snapshot(ws, s.areas));
     for (const a of s.areas) {
@@ -488,6 +490,7 @@ export function App() {
   };
 
   const insertDelete = (axis: "row" | "col", del: boolean) => {
+    lastCmd.current = () => insertDelete(axis, del);
     const a = selRef.current.areas[selRef.current.areas.length - 1];
     const at = axis === "row" ? a.r1 : a.c1;
     const count = axis === "row" ? a.r2 - a.r1 + 1 : a.c2 - a.c1 + 1;
@@ -645,31 +648,240 @@ export function App() {
 
   // ---- keyboard ----------------------------------------------------------------------
 
+  // ---- more Excel shortcuts ------------------------------------------------------------
+
+  const [addMode, setAddMode] = useState(false);
+  const lastCmd = useRef<(() => void) | null>(null);
+  const repeatLast = () => lastCmd.current?.();
+
+  /** Insert/Delete cells (Ctrl+Shift++ / Ctrl+-): whole rows/columns directly, otherwise ask how to shift. */
+  const insertCellsDialog = (del: boolean) => {
+    const a = lastArea();
+    if (a.c1 === 1 && a.c2 === MAX_COLS) return insertDelete("row", del);
+    if (a.r1 === 1 && a.r2 === MAX_ROWS) return insertDelete("col", del);
+    const opts = del
+      ? [["Shift cells left", "left"], ["Shift cells up", "up"], ["Entire row", "row"], ["Entire column", "col"]]
+      : [["Shift cells right", "right"], ["Shift cells down", "down"], ["Entire row", "row"], ["Entire column", "col"]];
+    setDialog(<ListDialog title={del ? "Delete" : "Insert"} empty="" items={opts.map((o) => o[0])} onClose={closeDialog} onPick={(i) => {
+      const how = opts[i][1];
+      if (how === "row" || how === "col") return insertDelete(how, del);
+      undo.current = [];
+      shiftBlock(ws, a, how as "up" | "down" | "left" | "right");
+      wb.calc?.markFull();
+      wb.markDirty(ws);
+      grid.current?.refresh();
+      bump();
+    }} />);
+  };
+
+  /** Ctrl+F3: name the selected range. */
+  const defineName = () => {
+    const ref = `${quoteSheet(ws.name)}!${formatRange(lastArea()).replace(/([A-Z]+)(\d+)/g, "$$$1$$$2")}`;
+    ask("New Name", `Name for ${ref}:`, "", (name) => {
+      wb.names = wb.names.filter((n) => !(n.name.toLowerCase() === name.toLowerCase() && n.localSheet === undefined));
+      wb.names.push({ name, ref });
+      wb.calc?.markFull();
+      wb.markDirty(ws);
+      bump();
+    }, (v) => (!/^[A-Za-z_\\][A-Za-z0-9_.]*$/.test(v) || /^[A-Za-z]{1,3}\d+$/.test(v) || /^[rRcC]$/.test(v) ? "Names start with a letter or underscore, have no spaces, and can't look like a cell reference." : null));
+  };
+
+  /** Shift+F2: add or edit the active cell's note. */
+  const editNote = () => {
+    const { row, col } = sel.active;
+    const k = cellKey(row, col);
+    const cur = ws.notes.get(k);
+    setDialog(<NoteDialog initial={cur?.text ?? ""} cell={formatRange({ r1: row, c1: col, r2: row, c2: col })} onClose={closeDialog}
+      onDelete={cur ? () => { ws.notes.delete(k); wb.markDirty(ws); bump(); } : undefined}
+      onOk={(text) => { if (text.trim()) ws.notes.set(k, { text, author: cur?.author }); else ws.notes.delete(k); wb.markDirty(ws); bump(); }} />);
+  };
+  const deleteNotes = () => {
+    for (const a of selRef.current.areas) for (const k of [...ws.notes.keys()]) { const r = keyRow(k), c = keyCol(k); if (r >= a.r1 && r <= a.r2 && c >= a.c1 && c <= a.c2) ws.notes.delete(k); }
+    wb.markDirty(ws); bump();
+  };
+
+  /** Shift+Alt+Right/Left: group or ungroup the selected rows (or columns). */
+  const groupSel = (group: boolean) => {
+    const a = lastArea();
+    const cols = a.r1 === 1 && a.r2 === MAX_ROWS && !(a.c1 === 1 && a.c2 === MAX_COLS);
+    const apply = (axis: "row" | "col") => {
+      const [lo, hi] = axis === "row" ? [a.r1, Math.min(a.r2, a.r1 + 20000)] : [a.c1, Math.min(a.c2, a.c1 + 2000)];
+      const map = axis === "row" ? ws.rows : ws.cols;
+      for (let i = lo; i <= hi; i++) {
+        const info = map.get(i) ?? {};
+        const lvl = clamp((info.outline ?? 0) + (group ? 1 : -1), 0, 7);
+        info.outline = lvl || undefined;
+        if (!lvl) info.hidden = undefined;
+        map.set(i, info);
+      }
+      wb.markDirty(ws);
+      bump();
+      setStatus(`${group ? "Grouped" : "Ungrouped"} ${axis === "row" ? "rows" : "columns"} ${axis === "row" ? `${lo}:${hi}` : `${colToLetters(lo)}:${colToLetters(hi)}`}`);
+    };
+    if (cols) return apply("col");
+    if (a.c1 === 1 && a.c2 === MAX_COLS) return apply("row");
+    setDialog(<ListDialog title={group ? "Group" : "Ungroup"} empty="" items={["Rows", "Columns"]} onClose={closeDialog} onPick={(i) => apply(i ? "col" : "row")} />);
+  };
+  /** Hide or show the grouped rows/columns around the active cell (Data > Outline). */
+  const outlineDetail = (show: boolean) => {
+    const { row, col } = sel.active;
+    const tryAxis = (axis: "row" | "col") => {
+      const map = axis === "row" ? ws.rows : ws.cols;
+      const at = axis === "row" ? row : col;
+      if (!(map.get(at)?.outline ?? 0)) return false;
+      let lo = at, hi = at;
+      while (lo > 1 && (map.get(lo - 1)?.outline ?? 0) > 0) lo--;
+      while ((map.get(hi + 1)?.outline ?? 0) > 0) hi++;
+      for (let i = lo; i <= hi; i++) { const info = map.get(i)!; info.hidden = show ? undefined : true; }
+      return true;
+    };
+    if (!tryAxis("row") && !tryAxis("col")) return showError(show ? "Show Detail" : "Hide Detail", "The active cell isn't in a group. Group rows or columns first (Shift+Alt+Right Arrow).");
+    wb.markDirty(ws);
+    bump();
+  };
+
+  /** Shift+F10 / menu key: the right-click menu at the active cell. */
+  const openCellMenuAtActive = () => {
+    const r = grid.current?.cellRect(sel.active.row, sel.active.col);
+    setCtx({ anchor: r ? { x: r.left + r.width / 2, y: r.bottom } : { x: 200, y: 200 }, items: cellMenu(x, "cell") });
+  };
+
+  /** F7: check spelling of the text cells on this sheet. */
+  const spellCheck = () => {
+    setBusy("Loading the dictionary…");
+    void loadSpeller().then((sp) => {
+      setBusy(null);
+      const issues = spellingIssues(ws, sp, sel.active);
+      if (!issues.length) return info("Spelling", <div className="msg">The spelling check is complete. Nothing to fix.</div>);
+      setDialog(<SpellDialog issues={issues} suggest={(w) => sp.suggest(w)} onAdd={(w) => addUserWord(sp, w)} onClose={closeDialog} onGo={(row, col) => { setSel({ areas: [{ r1: row, c1: col, r2: row, c2: col }], active: { row, col } }); grid.current?.ensureVisible(row, col); }}
+        onChange={(row, col, from, to, all) => {
+          const targets = all ? issues.filter((i) => i.word === from) : [{ row, col }];
+          pushUndo(snapshot(ws, targets.map((t) => ({ r1: t.row, c1: t.col, r2: t.row, c2: t.col }))));
+          for (const t of targets) {
+            const v = ws.getCell(t.row, t.col)?.v;
+            if (typeof v === "string") vbaToCell(ws, t.row, t.col, v.replace(new RegExp(`\\b${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g"), to));
+          }
+          wb.markDirty(ws);
+          bump();
+        }} />);
+    }).catch((e) => { setBusy(null); showError("Spelling", `The dictionary couldn't be loaded: ${e instanceof Error ? e.message : String(e)}`); });
+  };
+
+  /** Key tips: tap Alt, then letters (Alt, H, 0 = Increase Decimal), like Excel. */
+  const keySeq = useRef<string | null>(null);
+  const altTap = useRef(false);
+  useEffect(() => {
+    const up = (e: KeyboardEvent) => {
+      if (e.key !== "Alt" || !altTap.current) return;
+      altTap.current = false;
+      const t = e.target as HTMLElement | null;
+      if (t && t !== document.body && (t.tagName === "INPUT" || t.tagName === "SELECT") || (t?.tagName === "TEXTAREA" && !t.classList.contains("grid-keysink"))) return;
+      e.preventDefault();
+      keySeq.current = keySeq.current === null ? "" : null;
+      setStatus(keySeq.current === "" ? "Key tips: H Home, N Insert, P Page Layout, M Formulas, A Data, R Review, W View, L Developer, F File" : false);
+    };
+    const blur = () => { altTap.current = false; };
+    const down = (e: KeyboardEvent) => { altTap.current = e.key === "Alt" && !e.repeat ? true : e.key === "Alt" ? altTap.current : false; };
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    return () => { window.removeEventListener("keydown", down, true); window.removeEventListener("keyup", up); window.removeEventListener("blur", blur); };
+  }, []);
+  const keyTips = (): Record<string, () => void> => ({
+    H0: () => decimals(1), H9: () => decimals(-1), HW: toggleWrap, HMC: () => merge("center"), HMA: () => merge("across"), HMM: () => merge("cells"), HMU: () => merge("unmerge"),
+    HAL: () => setAlign("left"), HAC: () => setAlign("center"), HAR: () => setAlign("right"), HAT: () => setVAlign("top"), HAM: () => setVAlign("center"), HAB: () => setVAlign("bottom"),
+    H5: () => indent(1), H6: () => indent(-1), HP: () => setNumFmt("0%"), HK: () => setNumFmt('_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)'),
+    HBA: () => setBordersX("all"), HBO: () => setBordersX("bottom"), HBP: () => setBordersX("top"), HBL: () => setBordersX("left"), HBR: () => setBordersX("right"),
+    HBN: () => setBordersX("none"), HBS: () => setBordersX("outline"), HBT: () => setBordersX("thickOutline"), HBB: () => setBordersX("doubleBottom"), HBH: () => setBordersX("thickBottom"),
+    HOI: () => autofit("col"), HOA: () => autofit("row"), HOH: rowHeight, HOW: colWidth, HOR: () => renameSheetX(), HOM: () => {}, HII: () => insertCellsDialog(false), HIR: () => insertDelete("row", false),
+    HIC: () => insertDelete("col", false), HIS: addSheet, HDD: () => insertCellsDialog(true), HDR: () => insertDelete("row", true), HDC: () => insertDelete("col", true), HDS: deleteSheet,
+    HEA: () => clearX("all"), HEF: () => clearX("formats"), HEC: () => clearX("contents"), HEM: deleteNotes, HFDF: () => setFindOpen(false), HFDR: () => setFindOpen(true), HFDG: goToDialog,
+    HSS: () => sortX(false), HSO: () => sortX(true), HUS: () => autoSum(), HUA: () => autoSum("AVERAGE"), HUC: () => autoSum("COUNT"), HUM: () => autoSum("MAX"), HUI: () => autoSum("MIN"),
+    HFI: () => fillDir("down"), H1: () => toggleFont("bold"), H2: () => toggleFont("italic"), H3: () => setUnderline(), HFG: () => growFont(1), HFK: () => growFont(-1), HFM: () => formatCells("font"),
+    HFN: () => formatCells("number"), HFA: () => formatCells("alignment"), HH: () => setFill(fillRgb ?? "FFFF00"), HFC: () => setFontColor("D13438"),
+    WFF: () => freeze("panes"), WFR: () => freeze("top"), WFC: () => freeze("first"), WG: x.toggleGridlines, WH: x.toggleHeadings, WF1: x.toggleFormulaBar, WQ: x.zoomDialog, WJ: () => setZoom(100), WG2: zoomToSelection, WMV: openMacros,
+    ASA: () => sortX(false), ASD: () => sortX(true), AM: removeDuplicates, AGG: () => groupSel(true), AUU: () => groupSel(false), AH: () => outlineDetail(false), AJ: () => outlineDetail(true), AR: calcNow,
+    MF: () => insertFunction(), MUS: () => autoSum(), MH: toggleShowFormulas, MB: calcNow, MN: nameManager, MMD: defineName,
+    PO: () => x.orientation(ws.pageSetup.orientation === "landscape" ? "portrait" : "landscape"), PM: () => x.margins("normal"), PVG: x.togglePrintGridlines,
+    RS: spellCheck, RC: editNote, RT: () => editNote(), RD: deleteNotes, LPM: openMacros, FS: () => void save(), FA: () => void save(true), FO: () => void open(), FN: () => void newBook(), FC: () => void newBook(), FE: () => void exportPdfNow(),
+    YK: shortcuts,
+  });
+  const keyTip = (e: KeyboardEvent): boolean => {
+    const k = e.key;
+    const KEYTIPS = keyTips();
+    if (k === "Alt") return true;
+    const holding = e.altKey && !e.ctrlKey && !e.shiftKey && /^[a-zA-Z0-9]$/.test(k);
+    if (keySeq.current === null && !holding) return false;
+    if (k === "Escape") { keySeq.current = null; setStatus(false); return true; }
+    if (!/^[a-zA-Z0-9]$/.test(k)) { keySeq.current = null; setStatus(false); return false; }
+    const seq = (keySeq.current ?? "") + k.toUpperCase();
+    if (KEYTIPS[seq] && !Object.keys(KEYTIPS).some((s) => s !== seq && s.startsWith(seq))) { keySeq.current = null; setStatus(false); KEYTIPS[seq](); return true; }
+    if (Object.keys(KEYTIPS).some((s) => s.startsWith(seq))) { keySeq.current = seq; setStatus(`Key tips: ${seq.split("").join(", ")}…`); if (KEYTIPS[seq]) setTimeout(() => { if (keySeq.current === seq) { keySeq.current = null; setStatus(false); KEYTIPS[seq](); } }, 900); return true; }
+    keySeq.current = null;
+    setStatus(false);
+    return true;
+  };
+
   const onKey = (e: KeyboardEvent): boolean => {
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key;
+    const code = e.code;
+    if (keyTip(e)) return true;
     const dirs: Record<string, [number, number]> = { ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1] };
+    if (e.altKey && e.shiftKey && (k === "ArrowRight" || k === "ArrowLeft")) { groupSel(k === "ArrowRight"); return true; }
     if (dirs[k]) { moveActive(dirs[k][0], dirs[k][1], e.shiftKey, ctrl); return true; }
     if (k === "Enter") { advance(e.shiftKey ? "up" : "down"); return true; }
     if (k === "Tab") { advance(e.shiftKey ? "left" : "right"); return true; }
-    if (k === "PageDown" || k === "PageUp") { moveActive(k === "PageDown" ? 25 : -25, 0, e.shiftKey); return true; }
+    if (k === "PageDown" || k === "PageUp") { if (ctrl) { switchSheet(k === "PageDown" ? 1 : -1); return true; } moveActive(k === "PageDown" ? 25 : -25, 0, e.shiftKey); return true; }
     if (k === "Home") { if (ctrl) setSel({ areas: [{ r1: 1, c1: 1, r2: 1, c2: 1 }], active: { row: 1, col: 1 } }); else moveActive(0, 1 - sel.active.col); grid.current?.ensureVisible(ctrl ? 1 : sel.active.row, 1); return true; }
+    if (k === "End" && ctrl) { const u = ws.usedRange(); if (u) { setSel({ areas: [{ r1: u.r2, c1: u.c2, r2: u.r2, c2: u.c2 }], active: { row: u.r2, col: u.c2 } }); grid.current?.ensureVisible(u.r2, u.c2); } return true; }
+    if (k === " " && (e.shiftKey || ctrl) && !e.altKey) {
+      const a = lastArea();
+      if (ctrl && e.shiftKey) setSel({ areas: [{ r1: 1, c1: 1, r2: MAX_ROWS, c2: MAX_COLS }], active: sel.active });
+      else if (e.shiftKey) setSel({ areas: [{ r1: a.r1, c1: 1, r2: a.r2, c2: MAX_COLS }], active: sel.active });
+      else setSel({ areas: [{ r1: 1, c1: a.c1, r2: MAX_ROWS, c2: a.c2 }], active: sel.active });
+      return true;
+    }
     if (k === "Delete" || k === "Backspace") {
       if (k === "Backspace") { setEdit({ row: sel.active.row, col: sel.active.col, text: "", where: "cell" }); return true; }
       clearSelection();
       return true;
     }
+    if (k === "F2" && e.shiftKey) { editNote(); return true; }
     if (k === "F2") { setEdit({ row: sel.active.row, col: sel.active.col, text: editTextOf(ws, sel.active.row, sel.active.col), where: "cell" }); return true; }
     if (ctrl) {
+      // Digits by key position, so Ctrl+Shift+9 works whatever symbol Shift+9 types.
+      const digit = /^Digit(\d)$/.exec(code)?.[1] ?? /^Numpad(\d)$/.exec(code)?.[1];
+      if (digit === "9") { hide("row", !e.shiftKey); return true; }
+      if (digit === "0") { hide("col", !e.shiftKey); return true; }
+      if (e.shiftKey && digit) {
+        switch (digit) {
+          case "1": setNumFmt("#,##0.00"); return true;
+          case "2": setNumFmt("h:mm AM/PM"); return true;
+          case "3": setNumFmt("d-mmm-yy"); return true;
+          case "4": setNumFmt('"$"#,##0.00_);("$"#,##0.00)'); return true;
+          case "5": setNumFmt("0%"); return true;
+          case "6": setNumFmt("0.00E+00"); return true;
+          case "7": setBordersX("outline"); return true;
+        }
+      }
+      if (code === "Backquote" && e.shiftKey) { setNumFmt("General"); return true; }
+      if (code === "Backquote") { toggleShowFormulas(); return true; }
+      if (k === "+" || k === "=" && e.shiftKey || code === "NumpadAdd") { insertCellsDialog(false); return true; }
+      if (k === "-" || code === "NumpadSubtract") { insertCellsDialog(true); return true; }
+      if (k === "F3") { defineName(); return true; }
       switch (k.toLowerCase()) {
         case "z": doUndo(); return true;
         case "y": doRedo(); return true;
         case "s": void save(e.shiftKey); return true;
         case "o": void open(); return true;
         case "n": void newBook(); return true;
-        case "b": toggleFont("bold"); return true;
-        case "i": toggleFont("italic"); return true;
-        case "u": toggleUnderline(); return true;
+        case "w": void newBook(); return true;
+        case "p": void exportPdfNow(); return true;
+        case "b": case "2": toggleFont("bold"); return true;
+        case "i": case "3": toggleFont("italic"); return true;
+        case "u": case "4": toggleUnderline(); return true;
+        case "5": toggleFont("strike"); return true;
         case "a": setSel({ areas: [{ r1: 1, c1: 1, r2: MAX_ROWS, c2: MAX_COLS }], active: sel.active }); return true;
         case "f": setFindOpen(false); return true;
         case "h": setFindOpen(true); return true;
@@ -677,24 +889,23 @@ export function App() {
         case "d": fillDir("down"); return true;
         case "r": fillDir("right"); return true;
         case "1": formatCells(); return true;
-        case ";": insertNow(e.shiftKey ? "time" : "date"); return true;
+        case ";": insertNow("date"); return true;
         case ":": insertNow("time"); return true;
-        case "%": setNumFmt("0%"); return true;
-        case "5": if (e.shiftKey) { setNumFmt("0%"); return true; } toggleFont("strike"); return true;
-        case "pagedown": switchSheet(1); return true;
-        case "pageup": switchSheet(-1); return true;
         case "c": case "x": case "v": return false; // native copy/cut/paste events
       }
-      if (k === "F8" || (e.altKey && k === "F8")) { openMacros(); return true; }
     }
     if (e.altKey && k === "F8") { openMacros(); return true; }
+    if (k === "F4" && !ctrl) { repeatLast(); return true; }
+    if (k === "F7") { spellCheck(); return true; }
+    if (k === "F8" && e.shiftKey) { setAddMode((m) => !m); return true; }
     if (k === "F9") { calcNow(); return true; }
+    if (k === "F10" && e.shiftKey || k === "ContextMenu") { openCellMenuAtActive(); return true; }
     if (k === "F12") { void save(true); return true; }
     if (k === "F11" && e.shiftKey) { addSheet(); return true; }
     if (k === "F3" && e.shiftKey) { insertFunction(); return true; }
     if (k === "F5") { goToDialog(); return true; }
     if (k === "=" && e.altKey) { autoSum(); return true; }
-    if (k === "Escape" && clip.current?.cut) { clip.current = null; return true; }
+    if (k === "Escape") { if (addMode) setAddMode(false); if (clip.current?.cut) clip.current = null; return true; }
     return false;
   };
 
@@ -870,6 +1081,15 @@ export function App() {
   const [findOpen, setFindOpen] = useState<null | boolean>(null);
   const lastArea = () => selRef.current.areas[selRef.current.areas.length - 1];
   const closeDialog = () => setDialog(null);
+  useEffect(() => {
+    if (dialog) return;
+    const t = setTimeout(() => {
+      if (editRef.current || document.querySelector(".os-dialog, .find-pop, .ox-backstage, .os-menu")) return;
+      const a = document.activeElement;
+      if (!a || a === document.body) grid.current?.focus();
+    }, 0);
+    return () => clearTimeout(t);
+  }, [dialog]);
   const ask = (title: string, label: string, initial: string, onOk: (v: string) => void, validate?: (v: string) => string | null, type?: "text" | "number") =>
     setDialog(<InputDialog title={title} label={label} initial={initial} onOk={onOk} onClose={closeDialog} validate={validate} type={type} />);
   const info = (title: string, body: ReactNode) => setDialog(<InfoDialog title={title} onClose={closeDialog}>{body}</InfoDialog>);
@@ -912,6 +1132,7 @@ export function App() {
     });
   };
   const setBordersX = (kind: BorderKind, line: string = "thin", color?: string) => {
+    lastCmd.current = () => setBordersX(kind, line, color);
     if (["all", "outline", "none", "bottom"].includes(kind) && line === "thin" && !color) return setBorders(kind as "all");
     const s = selRef.current;
     pushUndo(snapshot(ws, s.areas));
@@ -1309,6 +1530,11 @@ export function App() {
         if (e.key === "Enter") { e.preventDefault(); commitEdit("down"); }
         else if (e.key === "Tab") { e.preventDefault(); commitEdit("right"); }
         else if (e.key === "Escape") { setEdit(null); grid.current?.focus(); }
+        else if (e.key === "F4") {
+          e.preventDefault();
+          const ta = e.currentTarget, r = toggleAnchor(ta.value, ta.selectionStart ?? 0);
+          if (r) { setEdit({ row: sel.active.row, col: sel.active.col, ...(edit ?? {}), text: r.text, where: "bar" }); requestAnimationFrame(() => ta.setSelectionRange(r.caret, r.caret)); }
+        }
       }}
     />
   );
@@ -1387,6 +1613,7 @@ export function App() {
       onShape={onShape}
       onResize={resize}
       onKey={onKey}
+      addMode={addMode}
       onContextMenu={(cx, cy, where) => setCtx({ anchor: { x: cx, y: cy }, items: cellMenu(x, where) })}
     />
   );
@@ -1417,7 +1644,7 @@ export function App() {
     ws, style: activeStyle, fillRgb, canUndo: undo.current.length > 0, canRedo: redo.current.length > 0,
     macrosEnabled: doc.macrosEnabled, hasMacros: !!doc.session.runtime, showingFormulas: showFormulas.has(ws), formulaBarOn, zoomPct: Math.round(zoom * 100),
     numberFormats: NUMBER_FORMATS, swatches: SWATCHES,
-    undo: doUndo, redo: doRedo, copy: (cut) => void copyButton(cut), paste: () => void pasteButton(), pasteValues: () => void pasteValues(),
+    undo: doUndo, redo: doRedo, editNote, deleteNotes, hasNote: ws.notes.has(cellKey(sel.active.row, sel.active.col)), spellCheck, group: groupSel, outlineDetail, defineName, insertCells: insertCellsDialog, copy: (cut) => void copyButton(cut), paste: () => void pasteButton(), pasteValues: () => void pasteValues(),
     setFontName, setFontSize, growFont, toggleFont, toggleUnderline: setUnderline, setFill, setFontColor, setBorders: (k) => setBordersX(k),
     setAlign, setVAlign, indent, toggleWrap, merge, setNumFmt, decimals, formatCells, cellStyle,
     insertDelete, addSheet, deleteSheet, renameSheet: () => renameSheetX(), hideSheet, unhideSheet, tabColor,
@@ -1572,6 +1799,9 @@ export function App() {
       {
         id: "review", label: "Review", content: (
           <PhoneGroup>
+            <PhoneCmd icon={P("check")} label="Spelling" onClick={spellCheck} />
+            <PhoneCmd icon={P("comment")} label={x.hasNote ? "Edit Note" : "New Note"} onClick={editNote} />
+            {x.hasNote && <PhoneCmd icon={P("delete")} label="Delete Note" onClick={deleteNotes} />}
             <PhoneCmd icon={P("stats")} label="Workbook Statistics" onClick={workbookStats} />
           </PhoneGroup>
         ),
@@ -1691,7 +1921,7 @@ export function App() {
         ]}
         commands={cmds}
         ribbon={ribbon}
-        status={<span className="status-text">{busy ?? (status || (edit ? (edit.where === "bar" || edit.text !== editTextOf(ws, edit.row, edit.col) ? "Edit" : "Enter") : doc.macrosEnabled ? "Ready · macros on" : "Ready"))}</span>}
+        status={<span className="status-text">{busy ?? (status || (addMode ? "Add to Selection" : edit ? (edit.where === "bar" || edit.text !== editTextOf(ws, edit.row, edit.col) ? "Edit" : "Enter") : doc.macrosEnabled ? "Ready · macros on" : "Ready"))}</span>}
         statusRight={
           <>
             {stats && (

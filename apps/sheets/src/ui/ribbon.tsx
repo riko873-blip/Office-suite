@@ -27,6 +27,7 @@ export interface Actions {
   swatches: string[];
 
   undo(): void; redo(): void;
+  editNote(): void; deleteNotes(): void; hasNote: boolean; spellCheck(): void; group(on: boolean): void; outlineDetail(show: boolean): void; defineName(): void; insertCells(del: boolean): void;
   copy(cut: boolean): void; paste(): void; pasteValues(): void;
   setFontName(n: string): void; setFontSize(n: number): void; growFont(d: number): void;
   toggleFont(k: "bold" | "italic" | "strike"): void; toggleUnderline(kind?: "single" | "double"): void;
@@ -350,6 +351,7 @@ export function desktopTabs(x: Actions): RibbonTabDef[] {
           </RibbonGroup>
           <RibbonGroup label="Defined Names">
             <RibbonButton large icon={I("nameManager", 32)} label="Name Manager" onClick={x.nameManager} />
+            <RibbonButton large icon={I("name", 32)} label="Define Name" onClick={x.defineName} />
           </RibbonGroup>
           <RibbonGroup label="Formula Auditing">
             <RibbonButton large icon={I("showFormulas", 32)} label="Show Formulas" pressed={x.showingFormulas} onClick={x.toggleShowFormulas} />
@@ -375,14 +377,29 @@ export function desktopTabs(x: Actions): RibbonTabDef[] {
           <RibbonGroup label="Data Tools">
             <RibbonButton large icon={I("deleteCells", 32)} label="Remove Duplicates" onClick={x.removeDuplicates} />
           </RibbonGroup>
+          <RibbonGroup label="Outline">
+            <RibbonButton large icon={I("group", 32)} label="Group" onClick={() => x.group(true)} />
+            <RibbonButton large icon={I("group", 32)} label="Ungroup" onClick={() => x.group(false)} />
+            <RibbonStack>
+              <RibbonButton icon={I("plus")} label="Show Detail" onClick={() => x.outlineDetail(true)} />
+              <RibbonButton icon={I("minus")} label="Hide Detail" onClick={() => x.outlineDetail(false)} />
+            </RibbonStack>
+          </RibbonGroup>
         </>
       ),
     },
     {
       id: "review", label: "Review", content: (
-        <RibbonGroup label="Proofing">
-          <RibbonButton large icon={I("stats", 32)} label="Workbook Statistics" onClick={x.workbookStats} />
-        </RibbonGroup>
+        <>
+          <RibbonGroup label="Proofing">
+            <RibbonButton large icon={I("check", 32)} label="Spelling" onClick={x.spellCheck} />
+            <RibbonButton large icon={I("stats", 32)} label="Workbook Statistics" onClick={x.workbookStats} />
+          </RibbonGroup>
+          <RibbonGroup label="Notes">
+            <RibbonButton large icon={I("comment", 32)} label={x.hasNote ? "Edit Note" : "New Note"} onClick={x.editNote} />
+            <RibbonButton large icon={I("delete", 32)} label="Delete Note" disabled={!x.hasNote} onClick={x.deleteNotes} />
+          </RibbonGroup>
+        </>
       ),
     },
     {
@@ -502,14 +519,8 @@ export function cellMenu(x: Actions, where: "cell" | "colHeader" | "rowHeader" |
   }
   return [
     ...common,
-    { label: "Insert", icon: I("insertCells"), submenu: [
-      { label: "Entire Row", onClick: () => x.insertDelete("row", false) },
-      { label: "Entire Column", onClick: () => x.insertDelete("col", false) },
-    ] },
-    { label: "Delete", icon: I("deleteCells"), submenu: [
-      { label: "Entire Row", onClick: () => x.insertDelete("row", true) },
-      { label: "Entire Column", onClick: () => x.insertDelete("col", true) },
-    ] },
+    { label: "Insert…", icon: I("insertCells"), shortcut: "Ctrl+Shift++", onClick: () => x.insertCells(false) },
+    { label: "Delete…", icon: I("deleteCells"), shortcut: "Ctrl+-", onClick: () => x.insertCells(true) },
     { label: "Clear Contents", icon: I("clear"), onClick: () => x.clear("contents") },
     "separator",
     { label: "Sort", icon: I("sortFilter"), submenu: [
@@ -517,7 +528,11 @@ export function cellMenu(x: Actions, where: "cell" | "colHeader" | "rowHeader" |
       { label: "Sort Z to A", icon: I("sortZA"), onClick: () => x.sort(true) },
     ] },
     "separator",
+    { label: x.hasNote ? "Edit Note" : "New Note", icon: I("comment"), shortcut: "Shift+F2", onClick: x.editNote },
+    ...(x.hasNote ? [{ label: "Delete Note", icon: I("delete"), onClick: x.deleteNotes }] : []),
+    "separator",
     { label: "Format Cells…", icon: I("formatCells"), shortcut: "Ctrl+1", onClick: () => x.formatCells() },
+    { label: "Define Name…", icon: I("name"), shortcut: "Ctrl+F3", onClick: x.defineName },
     { label: "Insert Function…", icon: I("fx"), shortcut: "Shift+F3", onClick: () => x.insertFunction() },
   ];
 }

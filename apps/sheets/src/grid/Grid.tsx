@@ -8,6 +8,7 @@ import {
   cellText, formatRange, parseRange, splitSheetRef, MAX_COLS, MAX_ROWS,
   type RangeRef, type Shape, type Worksheet, type DataValidation,
 } from "@office/sheets";
+import { toggleAnchor } from "../ui/sheetops";
 import { buildGeometry, PT_TO_PX, type SheetGeometry } from "./geometry";
 import { cellScreenRect, cssFont, headerSizes, hitTest, paint, type SelectionState, type Viewport } from "./paint";
 
@@ -16,6 +17,8 @@ export interface GridHandle {
   ensureVisible(row: number, col: number): void;
   /** Rebuild geometry (after structural changes) and repaint. */
   refresh(): void;
+  /** Where a cell is on screen (client coordinates). */
+  cellRect(row: number, col: number): DOMRect | undefined;
 }
 
 export interface EditState {
@@ -42,6 +45,8 @@ export interface GridProps {
   onKey(e: KeyboardEvent): boolean;
   onScrollCell?(topLeft: string): void;
   /** Right-click: client coordinates and what was hit (the selection is updated first, as in Excel). */
+  /** Shift+F8: clicks add to the selection, as if Ctrl were held. */
+  addMode?: boolean;
   onContextMenu?(clientX: number, clientY: number, where: "cell" | "colHeader" | "rowHeader" | "corner"): void;
 }
 
@@ -215,7 +220,12 @@ export const Grid = forwardRef<GridHandle, GridProps>(function Grid(props, ref) 
     focus: () => (props.phone ? undefined : keyRef.current?.focus({ preventScroll: true })),
     ensureVisible,
     refresh: () => setGeomTick((t) => t + 1),
-  }), [ensureVisible, props.phone]);
+    cellRect: (row: number, col: number) => {
+      const r = cellScreenRect(ws, geomRef.current, vpRef.current, row, col);
+      const box = scrollRef.current?.getBoundingClientRect();
+      return r && box ? new DOMRect(box.left + r.x, box.top + r.y, r.w, r.h) : undefined;
+    },
+  }), [ensureVisible, props.phone, ws]);
 
   // ---- editor --------------------------------------------------------------------------
 
@@ -238,6 +248,11 @@ export const Grid = forwardRef<GridHandle, GridProps>(function Grid(props, ref) 
       requestAnimationFrame(() => ta.setSelectionRange(s + 1, s + 1));
     } else if (e.key === "Tab") { e.preventDefault(); props.onCommit(e.shiftKey ? "left" : "right"); }
     else if (e.key === "Escape") { e.preventDefault(); props.onEditChange(null); keyRef.current?.focus({ preventScroll: true }); }
+    else if (e.key === "F4") {
+      e.preventDefault();
+      const ta = e.currentTarget, r = toggleAnchor(ta.value, ta.selectionStart);
+      if (r) { props.onEditChange({ ...edit!, text: r.text }); requestAnimationFrame(() => ta.setSelectionRange(r.caret, r.caret)); }
+    }
   };
 
   // ---- data validation dropdown -------------------------------------------------------
@@ -314,7 +329,7 @@ export const Grid = forwardRef<GridHandle, GridProps>(function Grid(props, ref) 
           extendTo(sel.active, hit.row, hit.col, sel.areas.slice(0, -1));
           drag.current = { kind: "select", anchor: sel.active, add: false, base: sel.areas.slice(0, -1) };
         } else {
-          const base = e.ctrlKey || e.metaKey ? sel.areas : [];
+          const base = e.ctrlKey || e.metaKey || props.addMode ? sel.areas : [];
           const m = expandMerges(g, { r1: hit.row, c1: hit.col, r2: hit.row, c2: hit.col });
           select([...base, m], { row: m.r1, col: m.c1 });
           drag.current = { kind: "select", anchor: { row: m.r1, col: m.c1 }, add: !!base.length, base };
@@ -324,6 +339,7 @@ export const Grid = forwardRef<GridHandle, GridProps>(function Grid(props, ref) 
     (e.target as Element).setPointerCapture?.(e.pointerId);
   };
 
+  const [noteTip, setNoteTip] = useState<{ k: number; x: number; y: number } | null>(null);
   const onPointerMove = (e: React.PointerEvent) => {
     const { x, y } = localXY(e);
     const d = drag.current;
@@ -333,6 +349,11 @@ export const Grid = forwardRef<GridHandle, GridProps>(function Grid(props, ref) 
       const hit = hitTest(ws, g, v, x, y);
       const sh = hit?.kind === "shape" && hit.shape.macro ? hit.shape : undefined;
       if (sh !== hover) setHover(sh);
+      const nk = hit?.kind === "cell" && ws.notes.size ? hit.row * 16384 + hit.col - 1 : -1;
+      if ((noteTip?.k ?? -1) !== (ws.notes.has(nk) ? nk : -1)) {
+        const r = ws.notes.has(nk) && hit?.kind === "cell" ? cellScreenRect(ws, g, v, hit.row, hit.col) : undefined;
+        setNoteTip(r ? { k: nk, x: r.x + r.w + 4, y: r.y } : null);
+      }
       setCursor(sh ? "pointer" : hit?.kind === "colHeader" && hit.edge ? "col-resize" : hit?.kind === "rowHeader" && hit.edge ? "row-resize" : hit?.kind === "colHeader" ? "s-resize" : hit?.kind === "rowHeader" ? "e-resize" : "cell");
       return;
     }
@@ -521,6 +542,12 @@ export const Grid = forwardRef<GridHandle, GridProps>(function Grid(props, ref) 
               }}
             >{it || "\u00a0"}</div>
           ))}
+        </div>
+      )}
+      {noteTip && ws.notes.has(noteTip.k) && (
+        <div className="grid-note" style={{ left: noteTip.x, top: noteTip.y }}>
+          {ws.notes.get(noteTip.k)!.author && <b>{ws.notes.get(noteTip.k)!.author}:</b>}
+          {ws.notes.get(noteTip.k)!.text}
         </div>
       )}
       {resizeGuide && (

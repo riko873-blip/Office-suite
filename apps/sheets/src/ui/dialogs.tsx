@@ -274,3 +274,59 @@ function safeFmt(sample: unknown, f: string): string {
   const v = typeof sample === "number" ? sample : /m|d|y|h|s/.test(f.replace(/"[^"]*"/g, "")) && !/0/.test(f) ? 45657.5 : 1234.5;
   try { return formatValue(v, f, { mode: "excel" }).text || f; } catch { return f; }
 }
+
+export function NoteDialog({ cell, initial, onOk, onDelete, onClose }: { cell: string; initial: string; onOk(text: string): void; onDelete?(): void; onClose(): void }) {
+  const [v, setV] = useState(initial);
+  const acts = [{ label: "OK", primary: true, onClick: () => { onClose(); onOk(v); } }, ...(onDelete ? [{ label: "Delete Note", onClick: () => { onClose(); onDelete(); } }] : []), { label: "Cancel", onClick: onClose }];
+  return (
+    <Dialog title={`Note in ${cell}`} onClose={onClose} actions={acts}>
+      <textarea className="os-input note-text" autoFocus rows={6} value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }} />
+    </Dialog>
+  );
+}
+
+export interface SpellDialogIssue { row: number; col: number; word: string; text: string }
+export function SpellDialog({ issues, suggest, onGo, onChange, onAdd, onClose }: {
+  issues: SpellDialogIssue[]; suggest(w: string): string[]; onGo(row: number, col: number): void;
+  onChange(row: number, col: number, from: string, to: string, all: boolean): void; onAdd(w: string): void; onClose(): void;
+}) {
+  const [i, setI] = useState(0);
+  const [skip, setSkip] = useState<Set<string>>(new Set());
+  const cur = issues[i];
+  const sugg = useMemo(() => (cur ? suggest(cur.word).slice(0, 8) : []), [cur, suggest]);
+  const [to, setTo] = useState("");
+  const go = (n: number, skipNow = skip) => {
+    let j = n;
+    while (j < issues.length && skipNow.has(issues[j].word)) j++;
+    if (j >= issues.length) { onClose(); return; }
+    setI(j);
+    setTo("");
+    onGo(issues[j].row, issues[j].col);
+  };
+  useMemo(() => { if (cur) onGo(cur.row, cur.col); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!cur) return null;
+  const choice = to || sugg[0] || cur.word;
+  const skipAll = (w: string) => { const s = new Set(skip).add(w); setSkip(s); go(i + 1, s); };
+  return (
+    <Dialog title="Spelling: English (United States)" onClose={onClose} actions={[{ label: "Close", onClick: onClose }]}>
+      <div className="spell">
+        <div className="spell-main">
+          <div className="muted">Not in Dictionary:</div>
+          <div className="spell-ctx">{cur.text.split(new RegExp(`(\\b${cur.word}\\b)`)).map((p, n) => (p === cur.word ? <b key={n}>{p}</b> : <span key={n}>{p}</span>))}</div>
+          <div className="muted">Suggestions:</div>
+          <div className="macro-list spell-sugg">
+            {sugg.map((s) => <div key={s} className={"macro-item" + (s === choice ? " on" : "")} onClick={() => setTo(s)} onDoubleClick={() => { onChange(cur.row, cur.col, cur.word, s, false); go(i + 1); }}>{s}</div>)}
+            {!sugg.length && <div className="muted pad">(No Suggestions)</div>}
+          </div>
+        </div>
+        <div className="spell-btns">
+          <button className="os-btn" onClick={() => go(i + 1)}>Ignore Once</button>
+          <button className="os-btn" onClick={() => skipAll(cur.word)}>Ignore All</button>
+          <button className="os-btn" onClick={() => { onAdd(cur.word); skipAll(cur.word); }}>Add to Dictionary</button>
+          <button className="os-btn primary" disabled={!sugg.length && !to} onClick={() => { onChange(cur.row, cur.col, cur.word, choice, false); go(i + 1); }}>Change</button>
+          <button className="os-btn" disabled={!sugg.length && !to} onClick={() => { onChange(cur.row, cur.col, cur.word, choice, true); skipAll(cur.word); }}>Change All</button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}

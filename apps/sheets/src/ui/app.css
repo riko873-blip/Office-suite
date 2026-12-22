@@ -189,3 +189,16 @@
 @media (pointer: coarse) {
   .os-menu-item { min-height: 44px; font-size: 15px; }
 }
+.grid-note { position: absolute; z-index: 8; max-width: 260px; min-width: 120px; background: #ffffe1; border: 1px solid #a8a8a8; box-shadow: 2px 2px 6px rgba(0,0,0,.2); padding: 4px 6px; font: 12px Tahoma, "Segoe UI", sans-serif; white-space: pre-wrap; pointer-events: none; }
+.grid-note b { display: block; }
+.note-text { width: 320px; max-width: 80vw; resize: vertical; font: 13px "Segoe UI", sans-serif; }
+.spell { display: flex; gap: 12px; min-width: 420px; max-width: 90vw; }
+.spell-main { flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.spell-ctx { border: 1px solid #c8c8c8; padding: 6px; min-height: 40px; background: #fff; }
+.spell-ctx b { color: #c4314b; }
+.spell-sugg { max-height: 150px; }
+.spell-btns { display: flex; flex-direction: column; gap: 6px; min-width: 130px; }
+@media (max-width: 600px) { .spell { flex-direction: column; min-width: 0; } .spell-btns { flex-direction: row; flex-wrap: wrap; } }
+.spell-btns .os-btn { border-color: var(--border); min-height: 28px; }
+.spell-btns .os-btn.primary { background: var(--accent); color: var(--accent-fg); }
+.spell-btns .os-btn:disabled { opacity: .5; cursor: default; }

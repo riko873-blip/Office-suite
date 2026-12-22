@@ -1,6 +1,6 @@
 /** Structural edits on a Worksheet: insert/delete rows and columns, clear, copy. */
 import { cellKey, keyCol, keyRow, MAX_COLS, MAX_ROWS, type RangeRef } from "./address";
-import { Worksheet, type Cell, type ColInfo, type RowInfo } from "./model";
+import { Worksheet, type Cell, type ColInfo, type Note, type RowInfo } from "./model";
 import { adjustFormulaForShift } from "./formula-text";
 
 type Axis = "row" | "col";
@@ -47,6 +47,17 @@ export function shiftAxis(ws: Worksheet, axis: Axis, at: number, count: number):
     if (r >= 1 && col >= 1 && r <= MAX_ROWS && col <= MAX_COLS) cells.set(cellKey(r, col), c);
   }
   ws.cells = cells;
+  const notes = new Map<number, Note>();
+  for (const [k, n] of ws.notes) {
+    let r = keyRow(k), col = keyCol(k);
+    const v = axis === "row" ? r : col;
+    if (v >= at) {
+      if (count < 0 && v < at - count) continue;
+      if (axis === "row") r += count; else col += count;
+    }
+    notes.set(cellKey(r, col), n);
+  }
+  ws.notes = notes;
   if (axis === "row") ws.rows = shiftMap<RowInfo>(ws.rows, at, count);
   else ws.cols = shiftMap<ColInfo>(ws.cols, at, count);
   ws.merges = ws.merges.map((m) => shiftRange(m, axis, at, count)).filter((m): m is RangeRef => !!m && (m.r1 !== m.r2 || m.c1 !== m.c2));
