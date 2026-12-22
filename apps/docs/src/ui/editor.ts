@@ -8,6 +8,7 @@ import { EditorState, Plugin, PluginKey, TextSelection, type Command, type Trans
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, goToNextCell, tableEditing } from "prosemirror-tables";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { schema } from "../docx/schema";
+import { findPlugin } from "./find";
 import { ListCounter, NEW_BULLET, NEW_DECIMAL, type NumberingInfo } from "../docx/numbering";
 import type { StyleInfo } from "../docx/styles";
 
@@ -231,6 +232,7 @@ export function createState(doc: PMNode, getCtx: () => DocContext, fileKeys: Rec
   return EditorState.create({
     doc,
     plugins: [
+      findPlugin(),
       listMarkers(getCtx),
       history(),
       keymap({

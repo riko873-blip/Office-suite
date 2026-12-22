@@ -321,11 +321,16 @@ function readDrawing(ctx: Ctx, drawing: Element, rPr: Element | undefined, marks
   let src = "";
   let width: number | null = null;
   let height: number | null = null;
+  let cx: number | null = null;
+  let cy: number | null = null;
   const extent = drawing.getElementsByTagNameNS(NS.wp, "extent")[0];
   if (extent) {
-    width = Math.round(Number(extent.getAttribute("cx")) / EMU_PER_PX);
-    height = Math.round(Number(extent.getAttribute("cy")) / EMU_PER_PX);
+    cx = Number(extent.getAttribute("cx"));
+    cy = Number(extent.getAttribute("cy"));
+    width = Math.round(cx / EMU_PER_PX);
+    height = Math.round(cy / EMU_PER_PX);
   }
+  const alt = drawing.getElementsByTagNameNS(NS.wp, "docPr")[0]?.getAttribute("descr") ?? "";
   const blip = drawing.getElementsByTagNameNS(NS.a, "blip")[0];
   const embed = blip?.getAttributeNS(NS.r, "embed");
   if (embed) {
@@ -338,7 +343,7 @@ function readDrawing(ctx: Ctx, drawing: Element, rPr: Element | undefined, marks
     const xmlRun = `<w:r>${rPr ? ctx.rw.raw(rPr) : ""}${xml}</w:r>`;
     return schema.nodes.opaque_inline.create({ xml: xmlRun, text: "[drawing]", kind: "drawing" }, null, linkOnly(marks));
   }
-  return schema.nodes.image.create({ xml, src, width, height }, null, marks);
+  return schema.nodes.image.create({ xml, src, width, height, cx, cy, alt }, null, marks);
 }
 
 function readTable(ctx: Ctx, tbl: Element): PMNode {

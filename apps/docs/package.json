@@ -1,6 +1,6 @@
 {
   "name": "@office/docs",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,10 +11,12 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@betteroffice/docx-react": "0.7.1",
     "@office/ooxml": "workspace:*",
     "@tauri-apps/api": "^2.9.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "@tauri-apps/plugin-fs": "^2.4.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
     "fflate": "^0.8.4",
     "prosemirror-commands": "^1.7.1",
     "prosemirror-dropcursor": "^1.8.2",

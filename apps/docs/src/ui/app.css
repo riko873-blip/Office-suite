@@ -134,3 +134,49 @@ body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; color: #
 .fp-name { font-size: 15px; color: #222; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fp-when { font-size: 12px; color: #777; }
 .fp-status { margin-top: 24px; color: #888; font-size: 12px; text-align: center; }
+
+/* Page view overlay (BetterOffice renderer) */
+.pv-overlay { position: fixed; inset: 0; z-index: 15; display: flex; flex-direction: column; background: #e9e9ec; }
+.app.phone .pv-overlay { --accent: #1f5fb4; }
+.pv-top { display: flex; align-items: center; gap: 12px; padding: 6px 8px; background: #f7f7f9; border-bottom: 1px solid #d0d0d6; }
+.pv-top .phone-sub { color: #666; }
+.page-view { flex: 1; min-height: 0; position: relative; }
+.page-view > * { height: 100%; }
+.pv-loading { padding: 24px; color: #555; text-align: center; }
+
+/* Find and replace */
+.findbar { flex: none; background: #fff; border-bottom: 1px solid #d0d0d6; padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
+.find-row { display: flex; align-items: center; gap: 4px; }
+.find-icon { color: #777; display: inline-flex; }
+.find-input { flex: 1; min-width: 0; height: 36px; font: inherit; font-size: 15px; border: 1px solid #c8c8d0; border-radius: 8px; padding: 0 10px; }
+.find-input:focus { outline: 2px solid #1f5fb4; outline-offset: -1px; }
+.find-count { font-size: 12px; color: #666; white-space: nowrap; min-width: 56px; text-align: right; }
+.fb-btn { width: 40px; height: 40px; border: none; background: none; border-radius: 20px; display: inline-flex; align-items: center; justify-content: center; color: #333; }
+.fb-btn:disabled { opacity: .35; }
+.fb-btn:active { background: #eee; }
+.fb-text { height: 36px; padding: 0 12px; border: 1px solid #c8c8d0; border-radius: 8px; background: #f7f7f9; font: inherit; }
+.fb-text:disabled { opacity: .4; }
+.find-opts { font-size: 13px; color: #444; gap: 14px; padding-left: 28px; }
+.find-opts label { display: inline-flex; align-items: center; gap: 4px; }
+.fb-link { margin-left: auto; border: none; background: none; color: #1f5fb4; font: inherit; font-size: 13px; padding: 6px; }
+.ProseMirror .find-hit { background: #fff2a8; border-radius: 2px; }
+.ProseMirror .find-hit.current { background: #ffb347; }
+.app.phone .findbar { padding: 6px 6px 6px; }
+.app.phone .find-input { height: 44px; font-size: 16px; }
+.app.phone .fb-btn { width: 44px; height: 44px; }
+
+/* Links */
+.linkbar { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: #eef3fb; border-top: 1px solid #cfdbef; color: #1f5fb4; }
+.linkbar-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.modal { width: 100%; max-width: 420px; background: #fff; border-radius: 14px; padding: 18px; box-shadow: 0 8px 28px rgba(0,0,0,.25); display: flex; flex-direction: column; gap: 12px; }
+.modal h2 { margin: 0; font-size: 18px; }
+.modal label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #555; }
+.modal input { height: 44px; font: inherit; font-size: 16px; border: 1px solid #c8c8d0; border-radius: 8px; padding: 0 10px; color: #222; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.fb-text.primary { background: #1f5fb4; color: #fff; border-color: #1f5fb4; }
+
+/* Pictures */
+.ProseMirror img.w-image.ProseMirror-selectednode { outline: 3px solid #1f5fb4; outline-offset: 1px; }
+.picbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: #f3f6fb; border-top: 1px solid #d6deec; overflow-x: auto; }
+.picbar-label { font-size: 13px; color: #1f5fb4; font-weight: 600; margin-right: 4px; white-space: nowrap; }

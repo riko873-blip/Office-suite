@@ -3,7 +3,9 @@ import { toggleMark } from "prosemirror-commands";
 import { redo, undo } from "prosemirror-history";
 import type { Command, EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+const PageView = lazy(() => import("./PageView"));
 import { blankDocx } from "../docx/blank";
 import { exportDocx } from "../docx/export";
 import { importDocx, type DocxDocument } from "../docx/import";
@@ -25,9 +27,14 @@ import {
   type DocContext,
 } from "./editor";
 import { useIsPhone } from "./useIsPhone";
+import { FindBar } from "./FindBar";
+import { LinkBar, LinkDialog } from "./LinkUI";
+import { linkAt, removeLink, setLink } from "./links";
+import { pictureInsertCommand, resizePicture, selectedImage } from "./pictureCommands";
 import { Icon } from "./phone/icons";
 import { PhoneRibbon, type RibbonItem, type RibbonTab } from "./phone/PhoneRibbon";
 import { FilePage, rememberRecent } from "./phone/FilePage";
+import { openExternal, pickImage } from "./files";
 import { baseName, confirmDiscard, isTauri, openPath, pickAndOpen, saveBytes, startupFile } from "./files";
 
 interface OpenDoc {
@@ -56,7 +63,7 @@ export function App() {
   const [current, setCurrent] = useState<OpenDoc>(() => load(blankDocx(), "Document1.docx", null));
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const phone = useIsPhone();
   const [menuOpen, setMenuOpen] = useState(false);
   const mount = useRef<HTMLDivElement>(null);
@@ -112,6 +119,9 @@ export function App() {
     }
   }, []);
 
+  // fileKeys is memoised before find state exists; reach the setter through a ref.
+  const linkDialogRef = useRef<() => void>(() => {});
+  const setFindRef = useRef<(v: { replace: boolean } | null) => void>(() => {});
   const fileKeys = useMemo<Record<string, Command>>(() => {
     const run = (fn: () => void): Command => () => {
       fn();
@@ -123,6 +133,9 @@ export function App() {
       "Mod-Shift-s": run(() => void doSave(true)),
       "Mod-n": run(() => void doNew()),
       "Mod-p": run(() => window.print()),
+      "Mod-f": run(() => setFindRef.current({ replace: false })),
+      "Mod-h": run(() => setFindRef.current({ replace: true })),
+      "Mod-k": run(() => linkDialogRef.current()),
     };
   }, [doOpen, doSave, doNew]);
 
@@ -133,6 +146,8 @@ export function App() {
     const state = createState(current.docx.doc, ctx, fileKeys);
     const v = new EditorView(mount.current, {
       state,
+      // Lets the phone keyboard / OS spell checker underline mistakes.
+      attributes: { spellcheck: "true", autocorrect: "on", autocapitalize: "sentences" },
       dispatchTransaction(tr) {
         const next: EditorState = v.state.apply(tr);
         v.updateState(next);
@@ -217,6 +232,59 @@ export function App() {
   );
 
   const [readMode, setReadMode] = useState(false);
+  const [find, setFind] = useState<null | { replace: boolean }>(null);
+  setFindRef.current = setFind;
+  const [linkDialog, setLinkDialog] = useState<null | { href: string; text: string }>(null);
+  const [zoom, setZoom] = useState(1);
+  const textWidthPx = Math.max(120, Math.min((pg.widthTw - pg.marginTw.left - pg.marginTw.right) / 15, phone ? window.innerWidth - 40 : Infinity));
+
+  const doInsertPicture = async (camera = false) => {
+    try {
+      const pic = await pickImage(camera);
+      if (!pic) return;
+      run(await pictureInsertCommand(pic, textWidthPx));
+    } catch (e) {
+      setError(`Couldn't insert the picture: ${(e as Error).message}`);
+    }
+  };
+  const openLinkDialog = () => {
+    const st = view.current?.state;
+    if (!st) return;
+    const l = linkAt(st);
+    const { from, to, empty } = st.selection;
+    const text = empty ? (l ? st.doc.textBetween(l.from, l.to) : "") : st.doc.textBetween(from, to);
+    setLinkDialog({ href: l?.mark.attrs.href ?? "", text });
+  };
+  linkDialogRef.current = openLinkDialog;
+  const currentLink = state ? linkAt(state) : null;
+  const linkHref: string | null = currentLink ? currentLink.mark.attrs.href ?? (currentLink.mark.attrs.anchor ? `#${currentLink.mark.attrs.anchor}` : null) : null;
+  const imageSel = state ? selectedImage(state) : null;
+
+  // Pinch to zoom the page on touch screens.
+  const pinch = useRef<{ d: number; z: number } | null>(null);
+  const touchDist = (t: React.TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) pinch.current = { d: touchDist(e.touches), z: zoom };
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinch.current) {
+      const z = Math.min(3, Math.max(0.5, (pinch.current.z * touchDist(e.touches)) / pinch.current.d));
+      setZoom(Math.round(z * 20) / 20);
+    }
+  };
+  const onTouchEnd = () => {
+    pinch.current = null;
+  };
+  const [pageBytes, setPageBytes] = useState<Uint8Array | null>(null);
+  const showPages = () => {
+    const v = view.current;
+    if (!v) return;
+    try {
+      setPageBytes(exportDocx(currentRef.current.docx, v.state.doc));
+    } catch (e) {
+      setError(`Couldn't prepare page view: ${(e as Error).message}`);
+    }
+  };
   useEffect(() => {
     view.current?.setProps({ editable: () => !readMode });
   }, [readMode, current.docx]);
@@ -311,17 +379,33 @@ export function App() {
         { label: "Font", items: [fontSelect, sizeSelect, B.bold, B.italic, B.underline, B.strike, B.sup, B.sub, B.clear] },
         { label: "Font color", items: colorItems },
         { label: "Highlight", items: highlightItems },
+        {
+          label: "Editing",
+          items: [
+            { id: "find", label: "Find", icon: Icon.search, onTap: () => setFind({ replace: false }) },
+            { id: "replace", label: "Replace", icon: Icon.search, onTap: () => setFind({ replace: true }) },
+          ],
+        },
         { label: "Paragraph", items: [B.bullets, B.numbering, B.outdent, B.indent, B.left, B.center, B.right, B.justify] },
       ],
     },
     {
       id: "insert",
       label: "Insert",
-      quick: [cmdBtn("tbl", "Table", Icon.table, insertTable(3, 3)), cmdBtn("pb", "Page break", Icon.pageBreak, insertPageBreak)],
+      quick: [
+        { id: "pic", label: "Picture", icon: Icon.picture, onTap: () => void doInsertPicture() },
+        { id: "cam", label: "Camera", icon: Icon.camera, onTap: () => void doInsertPicture(true) },
+        { id: "link", label: "Link", icon: Icon.link, onTap: openLinkDialog },
+        cmdBtn("tbl", "Table", Icon.table, insertTable(3, 3)),
+        cmdBtn("pb", "Page break", Icon.pageBreak, insertPageBreak),
+      ],
       groups: [
         {
           label: "Insert",
           items: [
+            { id: "pic", label: "Picture", icon: Icon.picture, onTap: () => void doInsertPicture() },
+            { id: "cam", label: "Camera", icon: Icon.camera, onTap: () => void doInsertPicture(true) },
+            { id: "link", label: "Link", icon: Icon.link, onTap: openLinkDialog },
             cmdBtn("tbl", "Table", Icon.table, insertTable(3, 3)),
             cmdBtn("pb", "Page break", Icon.pageBreak, insertPageBreak),
             cmdBtn("br", "Line break", Icon.lineBreak, (st, d) => {
@@ -344,11 +428,25 @@ export function App() {
     {
       id: "view",
       label: "View",
-      quick: [{ id: "read", label: readMode ? "Edit" : "Read mode", icon: readMode ? Icon.edit : Icon.read, active: readMode, onTap: () => setReadMode((r) => !r) }],
+      quick: [
+        { id: "pages", label: "Page view", icon: Icon.pages, onTap: showPages },
+        { id: "read", label: readMode ? "Edit" : "Read mode", icon: readMode ? Icon.edit : Icon.read, active: readMode, onTap: () => setReadMode((r) => !r) },
+      ],
       groups: [
         {
           label: "View",
-          items: [{ id: "read", label: readMode ? "Edit" : "Read mode", icon: readMode ? Icon.edit : Icon.read, active: readMode, onTap: () => setReadMode((r) => !r) }],
+          items: [
+            { id: "pages", label: "Page view", icon: Icon.pages, onTap: showPages },
+            { id: "read", label: readMode ? "Edit" : "Read mode", icon: readMode ? Icon.edit : Icon.read, active: readMode, onTap: () => setReadMode((r) => !r) },
+          ],
+        },
+        {
+          label: `Zoom ${Math.round(zoom * 100)}%`,
+          items: [
+            { id: "zo", label: "Zoom out", icon: Icon.zoomOut, onTap: () => setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10)) },
+            { id: "z1", label: "100%", icon: <span className="ic-text">1:1</span>, onTap: () => setZoom(1) },
+            { id: "zi", label: "Zoom in", icon: Icon.zoomIn, onTap: () => setZoom((z) => Math.min(3, Math.round((z + 0.1) * 10) / 10)) },
+          ],
         },
         { label: "Statistics", items: [{ id: "wc", custom: <div className="rb-info">{state ? countWords(state) : 0} words</div>, wide: true }] },
       ],
@@ -362,6 +460,7 @@ export function App() {
         <span className="phone-name">{current.name.replace(/\.(docx|docm)$/i, "")}</span>
         <span className="phone-sub">{dirty ? "Edited" : "Saved"}</span>
       </div>
+      <button className="pb" aria-label="Find" onClick={() => setFind({ replace: false })}>{Icon.search}</button>
       <button className="pb" aria-label="Undo" onMouseDown={(e) => e.preventDefault()} onClick={() => run(undo)}>{Icon.undo}</button>
       <button className="pb" aria-label="Redo" onMouseDown={(e) => e.preventDefault()} onClick={() => run(redo)}>{Icon.redo}</button>
       {readMode ? (
@@ -453,25 +552,85 @@ export function App() {
           {btn("−Col", "Delete column", false, tableCommands.deleteColumn)}
           {btn("⤓", "Page break (Ctrl+Enter)", false, insertPageBreak)}
         </div>
+        <div className="group">
+          <button className="tb" title="Insert picture" onClick={() => void doInsertPicture()}>Picture</button>
+          <button className="tb" title="Insert link (Ctrl+K)" onClick={openLinkDialog}>Link</button>
+        </div>
+        <div className="group">
+          <button className="tb" title="Find (Ctrl+F)" onClick={() => setFind({ replace: false })}>Find</button>
+          <button className="tb" title="Replace (Ctrl+H)" onClick={() => setFind({ replace: true })}>Replace</button>
+          <button className="tb" title="Page view: see the real pages" onClick={showPages}>Page view</button>
+        </div>
       </header>
       )}
+      {find && view.current && <FindBar key={String(find.replace)} view={view.current} withReplace={find.replace} tick={tick} onClose={() => { setFind(null); view.current?.focus(); }} />}
       {error && (
         <div className="error" onClick={() => setError(null)}>
           {error}
         </div>
       )}
       {current.docx.hasMacros && <div className="notice">This document contains macros. They are kept when you save; running them is coming in a later version.</div>}
-      <main className="canvas">
-        <div className="page" style={pageStyle}>
+      <main className="canvas" onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
+        <div className="page" style={{ ...pageStyle, zoom }}>
           <div ref={mount} />
         </div>
       </main>
+      {linkHref && !linkDialog && (
+        <LinkBar
+          href={linkHref}
+          onOpen={() => {
+            if (linkHref.startsWith("#")) return;
+            openExternal(linkHref).catch((e) => setError(`Couldn't open the link: ${(e as Error).message}`));
+          }}
+          onEdit={openLinkDialog}
+          onRemove={() => run(removeLink)}
+        />
+      )}
+      {imageSel && !readMode && (
+        <div className="picbar" onMouseDown={(e) => e.preventDefault()}>
+          <span className="picbar-label">Picture {imageSel.node.attrs.width}×{imageSel.node.attrs.height}</span>
+          <button className="fb-text" onClick={() => run(resizePicture(0.8, textWidthPx))}>Smaller</button>
+          <button className="fb-text" onClick={() => run(resizePicture(1.25, textWidthPx))}>Larger</button>
+          <button className="fb-text" onClick={() => run(resizePicture("fit", textWidthPx))}>Fit width</button>
+          <button className="fb-text" onClick={() => run((st, d) => { if (d) d(st.tr.deleteSelection()); return true; })}>Delete</button>
+        </div>
+      )}
       {phone ? phoneBottom : (
         <footer className="status">
           <span>{current.path ?? current.name}</span>
           <span>{dirty ? "Unsaved changes" : "Saved"}</span>
           <span>{state ? `${countWords(state)} words` : ""}</span>
         </footer>
+      )}
+      {linkDialog && (
+        <LinkDialog
+          initialHref={linkDialog.href}
+          initialText={linkDialog.text}
+          onCancel={() => {
+            setLinkDialog(null);
+            view.current?.focus();
+          }}
+          onSave={(href, text) => {
+            setLinkDialog(null);
+            run(setLink(href, text));
+          }}
+        />
+      )}
+      {pageBytes && (
+        <div className="pv-overlay" role="dialog" aria-label="Page view">
+          <header className={phone ? "phone-top" : "pv-top"}>
+            <button className={phone ? "pb" : "tb"} aria-label="Back to editing" onClick={() => setPageBytes(null)}>
+              {phone ? Icon.back : "← Back to editing"}
+            </button>
+            <div className="phone-title">
+              <span className="phone-name">Page view</span>
+              <span className="phone-sub">{current.name}</span>
+            </div>
+          </header>
+          <Suspense fallback={<div className="pv-loading">Laying out pages…</div>}>
+            <PageView bytes={pageBytes} name={current.name} onError={(m) => setError(m)} />
+          </Suspense>
+        </div>
       )}
       {menuOpen && (
         <FilePage

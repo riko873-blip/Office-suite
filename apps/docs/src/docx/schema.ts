@@ -108,8 +108,15 @@ const nodes: Record<string, NodeSpec> = {
       /** Serialized <w:drawing>/<w:pict> element. */
       xml: { default: "" },
       src: { default: "" },
+      /** Display size in px (96 dpi). */
       width: { default: null },
       height: { default: null },
+      /** Size in EMU as imported, so an unresized picture is written back unchanged. */
+      cx: { default: null },
+      cy: { default: null },
+      /** Key into the new-picture store for pictures inserted in this editor. */
+      newId: { default: null },
+      alt: { default: "" },
     },
     toDOM: (node) => [
       "img",

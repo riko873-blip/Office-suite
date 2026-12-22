@@ -8,6 +8,7 @@
     "core:window:allow-set-title",
     "dialog:default",
     "fs:default",
+    "opener:default",
     { "identifier": "fs:allow-read-file", "allow": [{ "path": "**" }] },
     { "identifier": "fs:allow-write-file", "allow": [{ "path": "**" }] }
   ]
