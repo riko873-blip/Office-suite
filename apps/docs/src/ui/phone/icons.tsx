@@ -11,6 +11,11 @@ const T = (text: string, style: React.CSSProperties = {}) => (
 );
 
 export const Icon = {
+  calendar: S(<><rect x="4" y="5" width="16" height="15" rx="1.5" /><path d="M4 10h16M8 3v4M16 3v4" /></>),
+  margins: S(<><rect x="5" y="3" width="14" height="18" /><path d="M8 3v18M16 3v18M5 6h14M5 18h14" strokeDasharray="1.5 1.5" /></>),
+  orientation: S(<><rect x="4" y="3" width="10" height="14" /><rect x="10" y="12" width="11" height="8" /></>),
+  pageSize: S(<><path d="M6 3h9l4 4v14H6z" /><path d="M15 3v4h4" /><path d="M9 12h7M9 16h7" /></>),
+  columns: S(<><rect x="3" y="4" width="18" height="16" /><path d="M12 4v16M6 8h3M6 11h3M6 14h3M15 8h3M15 11h3M15 14h3" /></>),
   menu: S(<path d="M4 6h16M4 12h16M4 18h16" />),
   back: S(<path d="M15 5l-7 7 7 7" />),
   undo: S(<path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3" />),

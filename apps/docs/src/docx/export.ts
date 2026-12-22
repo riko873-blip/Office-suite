@@ -93,6 +93,7 @@ export function exportDocx(d: DocxDocument, doc: PMNode): Uint8Array {
     // <w:body/> or missing: insert a body before </w:document>.
     out = text.replace(/<w:body\s*\/>/, "").replace(/<\/w:document>\s*$/, `<w:body>${body}</w:body></w:document>`);
   }
+  if (d.pageColor !== undefined) out = writePageColor(pkg, mainPath, out, d.pageColor);
   pkg.setText(mainPath, out);
   return pkg.save();
 }
@@ -291,4 +292,25 @@ function writeTable(ctx: ExportCtx, t: PMNode): string {
     rows += `<w:tr>${row.attrs.trPr ?? ""}${cells}${(row.attrs.extra as string[]).join("")}</w:tr>`;
   });
   return `<w:tbl>${t.attrs.tblPr ?? DEFAULT_TBLPR}${grid}${rows}${(t.attrs.extra as string[]).join("")}</w:tbl>`;
+}
+
+/** Design > Page Color: <w:background> before the body, and settings so Word shows it. */
+function writePageColor(pkg: OpcPackage, mainPath: string, xml: string, color: string | null): string {
+  xml = xml.replace(/<w:background\b[^>]*?(?:\/>|>[\s\S]*?<\/w:background>)/, "");
+  if (color) xml = xml.replace(/<w:body\b/, `<w:background w:color="${color}"/><w:body`);
+  const rel = pkg.getRels(mainPath).find((r) => r.type.endsWith("/settings"));
+  const path = rel ? pkg.resolveTarget(mainPath, rel.target) : undefined;
+  const settings = path ? pkg.getText(path) : undefined;
+  if (path && settings && color && !/<w:displayBackgroundShape\b/.test(settings)) {
+    // displayBackgroundShape comes early in CT_Settings: after writeProtection/view/zoom/removePersonalInformation/removeDateAndTime.
+    const after = settings.match(/<w:(?:doNotDisplayPageBoundaries|removeDateAndTime|removePersonalInformation|zoom|view|writeProtection)\b[^>]*?(?:\/>|>[\s\S]*?<\/w:(?:zoom|view|writeProtection)>)/g);
+    let out: string;
+    if (after) {
+      const last = after[after.length - 1];
+      const i = settings.indexOf(last) + last.length;
+      out = settings.slice(0, i) + "<w:displayBackgroundShape/>" + settings.slice(i);
+    } else out = settings.replace(/(<w:settings\b[^>]*>)/, "$1<w:displayBackgroundShape/>");
+    pkg.setText(path, out);
+  }
+  return xml;
 }

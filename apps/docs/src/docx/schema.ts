@@ -1,6 +1,7 @@
 import { Schema, type NodeSpec, type MarkSpec } from "prosemirror-model";
 import { tableNodes } from "prosemirror-tables";
 import { fontStack } from "./styles";
+import { pPrCss } from "./ppr";
 
 /**
  * Document model for the editor.
@@ -55,7 +56,13 @@ const nodes: Record<string, NodeSpec> = {
       const a = node.attrs;
       const attrs: Record<string, string> = { class: "w-p" };
       if (a.styleId) attrs["data-style"] = a.styleId;
-      if (a.align) attrs.style = `text-align:${a.align === "both" ? "justify" : a.align === "center" ? "center" : a.align === "right" || a.align === "end" ? "right" : "left"}`;
+      const style: string[] = [];
+      if (a.align) style.push(`text-align:${a.align === "both" ? "justify" : a.align === "center" ? "center" : a.align === "right" || a.align === "end" ? "right" : "left"}`);
+      const own = pPrCss(a.pPr, !!a.numId);
+      if (own) style.push(own);
+      if (style.length) attrs.style = style.join(";");
+      const sect = (a.pPr as PropList).find(([n]) => n === "sectPr")?.[1];
+      if (sect) attrs["data-sect"] = sect.match(/<w:type w:val="(\w+)"/)?.[1] ?? "nextPage";
       if (a.numId) {
         attrs["data-num"] = String(a.numId);
         attrs["data-ilvl"] = String(a.ilvl);
