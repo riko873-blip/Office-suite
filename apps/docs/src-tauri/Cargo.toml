@@ -1,6 +1,6 @@
 [package]
 name = "office-docs"
-version = "0.2.0"
+version = "0.3.0"
 description = "Docs - a local word processor for .docx files"
 edition = "2021"
 

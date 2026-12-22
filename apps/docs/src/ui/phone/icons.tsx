@@ -58,5 +58,12 @@ export const Icon = {
   down: S(<path d="M6 9l6 6 6-6" />),
   zoomIn: S(<><circle cx="10.5" cy="10.5" r="6" /><path d="M15 15l5 5M8 10.5h5M10.5 8v5" /></>),
   zoomOut: S(<><circle cx="10.5" cy="10.5" r="6" /><path d="M15 15l5 5M8 10.5h5" /></>),
+  replace: S(<><path d="M4 7h9M4 7l3-3M4 7l3 3" /><path d="M20 17h-9M20 17l-3-3M20 17l-3 3" /></>),
+  paste: S(<><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 4V3h6v1M9 4h6v3H9z" /></>),
+  cut: S(<><circle cx="7" cy="17" r="3" /><circle cx="17" cy="17" r="3" /><path d="M9 15L18 4M15 15L6 4" /></>),
+  copy: S(<><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M16 8V5a2 2 0 00-2-2H6a2 2 0 00-2 2v10a2 2 0 002 2h2" /></>),
+  zoom100: T("1:1", { fontSize: 15, fontWeight: 600 }),
+  spell: S(<><path d="M4 15l3.5-10L11 15M5.3 11.5h4.4" /><path d="M13 14l3 3 5-6" /></>),
+  wordCount: S(<><path d="M5 4h10l4 4v12H5z" /><path d="M8 11h8M8 14h8M8 17h5" /></>),
   clear: S(<path d="M6 18L18 6M8 6h10l-2 4M10 18H6" />),
 };

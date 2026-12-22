@@ -3,10 +3,10 @@ name: Docs (Windows installer)
 on:
   push:
     branches: [main]
-    paths: ["apps/docs/**", "packages/ooxml/**", "pnpm-lock.yaml", ".github/workflows/docs-windows.yml"]
+    paths: ["apps/docs/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/docs-windows.yml"]
     tags: ["docs-v*"]
   pull_request:
-    paths: ["apps/docs/**", "packages/ooxml/**", "pnpm-lock.yaml", ".github/workflows/docs-windows.yml"]
+    paths: ["apps/docs/**", "packages/ooxml/**", "packages/ui/**", "pnpm-lock.yaml", ".github/workflows/docs-windows.yml"]
   workflow_dispatch:
 
 permissions:
