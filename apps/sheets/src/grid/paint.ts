@@ -40,7 +40,7 @@ export interface SelectionState {
   active: { row: number; col: number };
 }
 
-const HEADER_FONT = "12px 'Segoe UI', system-ui, sans-serif";
+const HEADER_FONT = "11.5px 'Segoe UI', system-ui, sans-serif";
 const GRID = "#e1e1e1";
 const ACCENT = "#1a7f4b";
 
@@ -98,8 +98,12 @@ export function cssFont(f: Font, scale = 1): string {
 
 // ---- cell text ---------------------------------------------------------------------
 
+/** Sheets showing formulas instead of their results (Formulas > Show Formulas). */
+export const showFormulas = new WeakSet<Worksheet>();
+
 export function displayText(ws: Worksheet, row: number, col: number, st: Style): { text: string; color?: string; numeric: boolean } | undefined {
   const cell = ws.getCell(row, col);
+  if (cell?.f && showFormulas.has(ws)) return { text: "=" + cell.f, numeric: false };
   if (!cell || cell.v === undefined || cell.v === "") return undefined;
   const v = cell.v;
   if (v instanceof CellError) return { text: v.code, numeric: false };
@@ -537,8 +541,16 @@ function drawHeaders(ctx: CanvasRenderingContext2D, ws: Worksheet, geom: SheetGe
   ctx.fillStyle = "#c8c8c8";
   ctx.fillRect(0, vp.hdrH - 1, vp.width, 1);
   ctx.fillRect(vp.hdrW - 1, 0, 1, vp.height);
-  ctx.fillStyle = "#ececec";
+  ctx.fillStyle = "#f5f5f5";
   ctx.fillRect(0, 0, vp.hdrW - 1, vp.hdrH - 1);
+  // Select-all triangle in the corner, as in Excel.
+  ctx.fillStyle = "#b4b4b4";
+  ctx.beginPath();
+  ctx.moveTo(vp.hdrW - 4, vp.hdrH - 4);
+  ctx.lineTo(vp.hdrW - 4, Math.max(3, vp.hdrH - 14));
+  ctx.lineTo(Math.max(3, vp.hdrW - 14), vp.hdrH - 4);
+  ctx.closePath();
+  ctx.fill();
 }
 
 // ---- hit testing -----------------------------------------------------------------------

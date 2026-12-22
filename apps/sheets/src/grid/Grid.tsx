@@ -41,7 +41,8 @@ export interface GridProps {
   onResize(kind: "col" | "row", index: number, px: number): void;
   onKey(e: KeyboardEvent): boolean;
   onScrollCell?(topLeft: string): void;
-  onContextMenu?(x: number, y: number): void;
+  /** Right-click: client coordinates and what was hit (the selection is updated first, as in Excel). */
+  onContextMenu?(clientX: number, clientY: number, where: "cell" | "colHeader" | "rowHeader" | "corner"): void;
 }
 
 type Drag =
@@ -452,7 +453,19 @@ export const Grid = forwardRef<GridHandle, GridProps>(function Grid(props, ref) 
         onPointerUp={onPointerUp}
         onPointerCancel={() => { drag.current = null; setResizeGuide(null); }}
         onDoubleClick={onDoubleClick}
-        onContextMenu={(e) => { if (props.onContextMenu) { e.preventDefault(); const p = localXY(e); props.onContextMenu(p.x, p.y); } }}
+        onContextMenu={(e) => {
+          if (!props.onContextMenu) return;
+          e.preventDefault();
+          const p = localXY(e);
+          const hit = hitTest(ws, geomRef.current, vpRef.current, p.x, p.y, false);
+          if (!hit || hit.kind === "shape") return;
+          const sel = propsRef.current.selection;
+          const inSel = (r: number, c: number) => sel.areas.some((a) => r >= a.r1 && r <= a.r2 && c >= a.c1 && c <= a.c2);
+          if (hit.kind === "cell" && !inSel(hit.row, hit.col)) select([expandMerges(geomRef.current, { r1: hit.row, c1: hit.col, r2: hit.row, c2: hit.col })], { row: hit.row, col: hit.col });
+          if (hit.kind === "colHeader" && !sel.areas.some((a) => a.r1 === 1 && a.r2 === MAX_ROWS && hit.col >= a.c1 && hit.col <= a.c2)) select([{ r1: 1, c1: hit.col, r2: MAX_ROWS, c2: hit.col }], { row: sel.active.row, col: hit.col });
+          if (hit.kind === "rowHeader" && !sel.areas.some((a) => a.c1 === 1 && a.c2 === MAX_COLS && hit.row >= a.r1 && hit.row <= a.r2)) select([{ r1: hit.row, c1: 1, r2: hit.row, c2: MAX_COLS }], { row: hit.row, col: sel.active.col });
+          props.onContextMenu(e.clientX, e.clientY, hit.kind);
+        }}
         style={{ cursor }}
       >
         <div ref={spacerRef} className="grid-spacer">

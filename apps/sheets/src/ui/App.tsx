@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AppShell, Dialog, PhoneButton, PhoneCmd, PhoneGrid, PhoneGroup, PhoneIconBtn, PhoneIconRow, PhoneShell,
-  Ribbon, RibbonButton, RibbonGroup, useIsPhone, type PhoneMenuItem,
+  AppShell, Dialog, DropMenu, PhoneButton, PhoneCmd, PhoneGrid, PhoneGroup, PhoneIconBtn, PhoneIconRow, PhoneShell,
+  Ribbon, RibbonButton, useIsPhone, type MenuAnchor, type MenuEntry, type PhoneMenuItem,
 } from "@office/ui";
 import {
   Workbook, WorkbookSession, cellKey, cellText, clearRange, formatRange, keyCol, keyRow, parseRange,
   pointsToWidth, setDynamic, shiftAxis, shiftFormula, vbaToCell, writeXlsx, MAX_COLS, MAX_ROWS,
   type Cell, type MacroResult, type RangeRef, type Shape, type Style, type Worksheet,
 } from "@office/sheets";
-import { Grid, editTextOf, expandMerges, type EditState, type GridHandle } from "../grid/Grid";
+import { Grid, autoFitWidth, editTextOf, expandMerges, type EditState, type GridHandle } from "../grid/Grid";
 import { buildGeometry, PT_TO_PX } from "../grid/geometry";
-import type { SelectionState } from "../grid/paint";
+import { showFormulas, type SelectionState } from "../grid/paint";
 import { makeServices } from "../host";
 import { FUNCTION_NAMES } from "./functions";
+import { FN_CATEGORIES, MORE_CATEGORIES } from "./fncats";
+import { CELL_STYLES, I, cellMenu, commandList, desktopTabs, tabMenu, type Actions, type AggFn, type BorderKind, type ClearKind, type FreezeKind } from "./ribbon";
+import { FindDialog, FormatCellsDialog, InfoDialog, InputDialog, ListDialog, ZoomDialog, type FindApi } from "./dialogs";
+import { Backstage, type BackstagePage } from "./office/Backstage";
+import { adjustDecimals, compareForSort, currentRegion, cellMatches, findNext, hasHeader, renameSheetInFormula, replaceIn, SHORTCUTS } from "./sheetops";
+import "./office/office.css";
 import { confirmDiscard, isTauri, openPath, pickAndOpen, saveBytes, startupFile } from "./files";
 
 const ACCENT = "#1a7f4b";
@@ -129,6 +135,23 @@ export function App() {
   useEffect(() => {
     document.title = `${doc.name}${doc.dirty ? " •" : ""} - Sheets`;
   }, [doc.name, doc.dirty]);
+
+  // After a ribbon or menu command, typing goes back to the sheet (as in Excel).
+  useEffect(() => {
+    const back = (e: Event) => {
+      const t = e.target as HTMLElement;
+      if (!t.closest?.(".os-ribbon, .os-menu, .os-qat, .tabs, .viewbtns, .fbar-btn")) return;
+      if (t.closest("input, select, textarea")) return;
+      setTimeout(() => {
+        const a = document.activeElement as HTMLElement | null;
+        if (editRef.current || document.querySelector(".os-menu, .os-dialog, .find-pop, .ox-backstage")) return;
+        if (a && a.matches("input, select, textarea") && !a.classList.contains("grid-keysink")) return;
+        grid.current?.focus();
+      }, 0);
+    };
+    window.addEventListener("click", back, true);
+    return () => window.removeEventListener("click", back, true);
+  }, []);
 
   // Re-read the selection when the sheet changes or a macro ran.
   useEffect(() => {
@@ -437,8 +460,16 @@ export function App() {
       />,
     );
 
-  /** Σ AutoSum: sum the numbers above (or to the left of) the active cell. */
-  const autoSum = () => {
+  const insertFunctionNamed = (name: string) => {
+    const e = editRef.current;
+    const a = selRef.current.active;
+    const base = e ? e.text : "=";
+    setEdit({ row: e?.row ?? a.row, col: e?.col ?? a.col, text: `${base === "" ? "=" : base}${name}(`, where: "bar" });
+    setTimeout(() => { const el = document.querySelector<HTMLInputElement>("[data-formula-bar]"); el?.focus(); el?.setSelectionRange(el.value.length, el.value.length); });
+  };
+
+  /** Σ AutoSum: sum (or average, count…) the numbers above or to the left of the active cell. */
+  const autoSum = (fn: AggFn = "SUM") => {
     const { row, col } = selRef.current.active;
     const isNum = (r: number, c: number) => typeof ws.getCell(r, c)?.v === "number";
     let r1 = row - 1;
@@ -453,7 +484,7 @@ export function App() {
       while (left > 1 && isNum(row, left - 1)) left--;
       ref = formatRange({ r1: row, c1: left, r2: row, c2: col - 1 });
     }
-    setEdit({ row, col, text: `=SUM(${ref})`, where: "cell" });
+    setEdit({ row, col, text: `=${fn}(${ref})`, where: "cell" });
   };
 
   const insertDelete = (axis: "row" | "col", del: boolean) => {
@@ -509,7 +540,7 @@ export function App() {
   };
 
   const setZoom = (pct: number) => {
-    ws.view.zoom = clamp(Math.round(pct), 25, 400);
+    ws.view.zoom = clamp(Math.round(pct), 10, 400);
     bump();
   };
 
@@ -640,6 +671,16 @@ export function App() {
         case "i": toggleFont("italic"); return true;
         case "u": toggleUnderline(); return true;
         case "a": setSel({ areas: [{ r1: 1, c1: 1, r2: MAX_ROWS, c2: MAX_COLS }], active: sel.active }); return true;
+        case "f": setFindOpen(false); return true;
+        case "h": setFindOpen(true); return true;
+        case "g": goToDialog(); return true;
+        case "d": fillDir("down"); return true;
+        case "r": fillDir("right"); return true;
+        case "1": formatCells(); return true;
+        case ";": insertNow(e.shiftKey ? "time" : "date"); return true;
+        case ":": insertNow("time"); return true;
+        case "%": setNumFmt("0%"); return true;
+        case "5": if (e.shiftKey) { setNumFmt("0%"); return true; } toggleFont("strike"); return true;
         case "pagedown": switchSheet(1); return true;
         case "pageup": switchSheet(-1); return true;
         case "c": case "x": case "v": return false; // native copy/cut/paste events
@@ -647,6 +688,12 @@ export function App() {
       if (k === "F8" || (e.altKey && k === "F8")) { openMacros(); return true; }
     }
     if (e.altKey && k === "F8") { openMacros(); return true; }
+    if (k === "F9") { calcNow(); return true; }
+    if (k === "F12") { void save(true); return true; }
+    if (k === "F11" && e.shiftKey) { addSheet(); return true; }
+    if (k === "F3" && e.shiftKey) { insertFunction(); return true; }
+    if (k === "F5") { goToDialog(); return true; }
+    if (k === "=" && e.altKey) { autoSum(); return true; }
     if (k === "Escape" && clip.current?.cut) { clip.current = null; return true; }
     return false;
   };
@@ -660,6 +707,7 @@ export function App() {
       const hasMacros = !!session.runtime;
       const trusted = hasMacros && localStorage.getItem(trustKey(name)) === "1";
       const d: Doc = { session, name, path, dirty: false, macrosEnabled: false };
+      if (path) rememberRecent(name, path);
       docRef.current = d;
       setDoc(d);
       undo.current = [];
@@ -674,6 +722,12 @@ export function App() {
     } catch (e) {
       showError("Couldn't open the file", `${name}: ${e instanceof Error ? e.message : String(e)}`);
     }
+  };
+
+  const openRecent = async (path: string) => {
+    if (!(await confirmIfDirty())) return;
+    try { const f = await openPath(path); loadBytes(f.bytes, f.name, f.path); }
+    catch (e) { forgetRecent(path); showError("Couldn't open the file", `${path}: ${e instanceof Error ? e.message : String(e)}`); }
   };
 
   const confirmIfDirty = async () => !docRef.current.dirty || (await confirmDiscard(docRef.current.name));
@@ -715,6 +769,7 @@ export function App() {
       if (path) d.session.workbook.filePath = path;
       docRef.current = nd;
       setDoc(nd);
+      if (nd.path) rememberRecent(nd.name, nd.path);
       setStatus(`Saved ${nd.name}`);
       setTimeout(() => setStatus((s) => (s === `Saved ${nd.name}` ? false : s)), 3000);
     } catch (e) {
@@ -808,6 +863,420 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel, ws, version]);
 
+  // ---- Excel commands (ribbon, menus, search) ----------------------------------------------
+
+  const [formulaBarOn, setFormulaBarOn] = useState(true);
+  const [ctx, setCtx] = useState<{ anchor: MenuAnchor; items: MenuEntry[] } | null>(null);
+  const [findOpen, setFindOpen] = useState<null | boolean>(null);
+  const lastArea = () => selRef.current.areas[selRef.current.areas.length - 1];
+  const closeDialog = () => setDialog(null);
+  const ask = (title: string, label: string, initial: string, onOk: (v: string) => void, validate?: (v: string) => string | null, type?: "text" | "number") =>
+    setDialog(<InputDialog title={title} label={label} initial={initial} onOk={onOk} onClose={closeDialog} validate={validate} type={type} />);
+  const info = (title: string, body: ReactNode) => setDialog(<InfoDialog title={title} onClose={closeDialog}>{body}</InfoDialog>);
+
+  const setFontName = (name: string) => applyStyle((s) => ({ ...s, font: { ...s.font, name, scheme: undefined } }));
+  const SIZE_STEPS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+  const growFont = (d: number) => {
+    const cur = activeStyle.font.size;
+    const next = d > 0 ? SIZE_STEPS.find((s) => s > cur) ?? cur + 10 : [...SIZE_STEPS].reverse().find((s) => s < cur) ?? Math.max(1, cur - 1);
+    setFontSize(next);
+  };
+  const setUnderline = (kind?: "single" | "double") => {
+    const want = kind ?? "single";
+    const on = activeStyle.font.underline !== want || !kind ? !activeStyle.font.underline || !!kind : false;
+    applyStyle((s) => ({ ...s, font: { ...s.font, underline: on ? want : undefined } }));
+  };
+  const setVAlign = (v: "top" | "center" | "bottom") => applyStyle((s) => ({ ...s, alignment: { ...s.alignment, vertical: v === "bottom" ? undefined : v } }));
+  const indent = (d: number) => applyStyle((s) => {
+    const n = clamp((s.alignment.indent ?? 0) + d, 0, 15);
+    const h = s.alignment.horizontal;
+    return { ...s, alignment: { ...s.alignment, indent: n || undefined, horizontal: n && (!h || h === "general" || h === "center") ? "left" : h } };
+  });
+  const decimals = (d: number) => {
+    const sample = ws.getCell(sel.active.row, sel.active.col)?.v;
+    applyStyle((s) => ({ ...s, numFmt: adjustDecimals(s.numFmt || "General", d, typeof sample === "number" ? sample : undefined) }));
+  };
+  const cellStyle = (name: string) => {
+    const p = CELL_STYLES.find((c) => c.name === name);
+    if (!p) return;
+    applyStyle((s) => {
+      const base = wb.styles.get(0);
+      const thick = { style: "thick" as const, color: { rgb: "FF4472C4" } };
+      const thin = { style: "thin" as const, color: { rgb: "FF4472C4" } };
+      return {
+        ...s,
+        font: { ...base.font, bold: p.bold || undefined, italic: p.italic || undefined, size: p.size ?? base.font.size, color: p.color ? { rgb: "FF" + p.color } : undefined },
+        fill: p.fill ? { pattern: "solid", fg: { rgb: "FF" + p.fill }, bg: { indexed: 64 } } : { pattern: "none" },
+        border: p.border === "bottomThick" ? { bottom: thick } : p.border === "topBottom" ? { top: thin, bottom: { style: "double", color: { rgb: "FF4472C4" } } } : name === "Normal" ? {} : s.border,
+      };
+    });
+  };
+  const setBordersX = (kind: BorderKind, line: string = "thin", color?: string) => {
+    if (["all", "outline", "none", "bottom"].includes(kind) && line === "thin" && !color) return setBorders(kind as "all");
+    const s = selRef.current;
+    pushUndo(snapshot(ws, s.areas));
+    const edge = (st: string) => ({ style: st as "thin", color: color ? { rgb: "FF" + color } : undefined });
+    for (const a of s.areas) for (const [r, c] of cellsIn(ws, a)) {
+      const cell = ws.ensureCell(r, c);
+      cell.s = wb.styles.derive(cell.s, (st) => {
+        const b = kind === "none" ? {} : { ...st.border };
+        const e = edge(line);
+        const top = r === a.r1, bot = r === a.r2, left = c === a.c1, right = c === a.c2;
+        switch (kind) {
+          case "all": Object.assign(b, { left: e, right: e, top: e, bottom: e }); break;
+          case "outline": if (top) b.top = e; if (bot) b.bottom = e; if (left) b.left = e; if (right) b.right = e; break;
+          case "inside": if (!top) b.top = e; if (!bot) b.bottom = e; if (!left) b.left = e; if (!right) b.right = e; break;
+          case "thickOutline": { const t = edge("medium"); if (top) b.top = t; if (bot) b.bottom = t; if (left) b.left = t; if (right) b.right = t; break; }
+          case "thickBottom": if (bot) b.bottom = edge("medium"); break;
+          case "doubleBottom": if (bot) b.bottom = edge("double"); break;
+          case "top": if (top) b.top = e; break;
+          case "bottom": if (bot) b.bottom = e; break;
+          case "left": if (left) b.left = e; break;
+          case "right": if (right) b.right = e; break;
+        }
+        return { ...st, border: b };
+      });
+    }
+    wb.markDirty(ws);
+    bump();
+  };
+  const merge = (kind: "center" | "across" | "cells" | "unmerge") => {
+    const a = lastArea();
+    const overlaps = (m: RangeRef) => !(m.r2 < a.r1 || m.r1 > a.r2 || m.c2 < a.c1 || m.c1 > a.c2);
+    if (kind === "unmerge" || (kind === "center" && ws.merges.some((m) => m.r1 === a.r1 && m.c1 === a.c1 && m.r2 === a.r2 && m.c2 === a.c2))) {
+      ws.merges = ws.merges.filter((m) => !overlaps(m));
+    } else if (a.r1 !== a.r2 || a.c1 !== a.c2) {
+      ws.merges = ws.merges.filter((m) => !overlaps(m));
+      if (kind === "across") { if (a.c1 !== a.c2) for (let r = a.r1; r <= Math.min(a.r2, a.r1 + 5000); r++) ws.merges.push({ r1: r, c1: a.c1, r2: r, c2: a.c2 }); }
+      else ws.merges.push({ ...a });
+      if (kind === "center") { const cell = ws.ensureCell(a.r1, a.c1); cell.s = wb.styles.derive(cell.s, (s) => ({ ...s, alignment: { ...s.alignment, horizontal: "center" } })); }
+    }
+    undo.current = [];
+    wb.markDirty(ws);
+    bump();
+  };
+
+  const formatCells = (tab?: string) => {
+    const v = ws.getCell(sel.active.row, sel.active.col)?.v;
+    setDialog(
+      <FormatCellsDialog
+        style={activeStyle}
+        sample={v}
+        tab={tab}
+        colors={SWATCHES}
+        onClose={closeDialog}
+        onOk={(fn, b) => { applyStyle(fn); if (b) setBordersX(b.kind as BorderKind, b.line, b.color === "000000" ? undefined : b.color); }}
+      />,
+    );
+  };
+
+  const pasteValues = async () => {
+    let t: string | null = null;
+    try { t = await navigator.clipboard.readText(); } catch { /* fall back to the internal clipboard */ }
+    const c = clip.current;
+    if (c && (t === null || t.replace(/\r\n/g, "\n").replace(/\n$/, "") === c.text.replace(/\r\n/g, "\n").replace(/\n$/, ""))) {
+      const at = selRef.current.active;
+      const h = c.area.r2 - c.area.r1, w = c.area.c2 - c.area.c1;
+      const target = { r1: at.row, c1: at.col, r2: at.row + h, c2: at.col + w };
+      pushUndo(snapshot(ws, [target]));
+      for (let r = 0; r <= h; r++) for (let cc = 0; cc <= w; cc++) {
+        const v = c.cells.get(cellKey(r, cc + 1))?.v;
+        const cell = ws.ensureCell(at.row + r, at.col + cc);
+        cell.f = undefined; cell.fa = undefined; cell.rich = undefined; cell.v = v;
+        wb.noteCell(ws, at.row + r, at.col + cc);
+      }
+      wb.markDirty(ws);
+      setSel({ areas: [target], active: at }, false);
+      bump();
+      return;
+    }
+    paste(t);
+  };
+
+  const deleteSheet = () => {
+    if (visibleSheets.length <= 1) return showError("Delete sheet", "A workbook must contain at least one visible worksheet.");
+    const target = ws;
+    setDialog(
+      <Dialog title="Delete sheet" onClose={closeDialog} actions={[
+        { label: "Delete", primary: true, onClick: () => { closeDialog(); wb.removeSheet(target); const v = wb.sheets.findIndex((s) => s.state === "visible"); if (wb.sheets[wb.activeSheet]?.state !== "visible") wb.activeSheet = Math.max(0, v); wb.calc?.markFull(); undo.current = []; wb.markDirty(wb.sheets[wb.activeSheet]); bump(); } },
+        { label: "Cancel", onClick: closeDialog },
+      ]}>
+        <div className="msg">'{target.name}' will be permanently deleted. Do you want to continue?</div>
+      </Dialog>,
+    );
+  };
+  const renameSheetX = (i = wb.activeSheet) => {
+    const cur = wb.sheets[i].name;
+    ask("Rename sheet", "Sheet name:", cur, (name) => {
+      if (name === cur) return;
+      const old = wb.sheets[i].name;
+      wb.sheets[i].name = name;
+      // Formulas that point at the sheet follow the new name.
+      for (const s of wb.sheets) for (const c of s.cells.values()) if (c.f) c.f = renameSheetInFormula(c.f, old, name);
+      wb.calc?.markFull();
+      wb.markDirty(wb.sheets[i]);
+      bump();
+    }, (name) => (!name.trim() ? "Enter a name." : /[\\/?*[\]:]/.test(name) || name.length > 31 ? "Sheet names can't contain \\ / ? * [ ] : and must be 31 characters or fewer." : name !== cur && wb.sheet(name) ? `There's already a sheet named '${name}'.` : null));
+  };
+  const hideSheet = () => {
+    if (visibleSheets.length <= 1) return showError("Hide sheet", "A workbook must contain at least one visible worksheet.");
+    ws.state = "hidden";
+    const v = wb.sheets.findIndex((s) => s.state === "visible");
+    wb.activeSheet = v;
+    wb.markDirty(ws);
+    bump();
+  };
+  const unhideSheet = () => {
+    const hidden = wb.sheets.map((s, i) => ({ s, i })).filter((x) => x.s.state === "hidden");
+    setDialog(<ListDialog title="Unhide" empty="No sheets are hidden." items={hidden.map((h) => h.s.name)} onClose={closeDialog} onPick={(k) => { const h = hidden[k]; h.s.state = "visible"; wb.activeSheet = h.i; wb.markDirty(h.s); bump(); }} />);
+  };
+  const tabColor = (hex: string | null) => { ws.tabColor = hex ? "FF" + hex : undefined; wb.markDirty(ws); bump(); };
+
+  const rowsOfSel = () => { const a = lastArea(); return a.c1 === 1 && a.c2 === MAX_COLS && a.r1 === 1 && a.r2 === MAX_ROWS ? { r1: 1, r2: 1 } : { r1: a.r1, r2: Math.min(a.r2, a.r1 + 5000) }; };
+  const colsOfSel = () => { const a = lastArea(); return { c1: a.c1, c2: Math.min(a.c2, a.c1 + 1000) }; };
+  const rowHeight = () => {
+    const { r1 } = rowsOfSel();
+    ask("Row Height", "Row height (points):", String(ws.rowHeight(r1)), (v) => {
+      const n = Number(v);
+      const { r1: a, r2: b } = rowsOfSel();
+      for (let r = a; r <= b; r++) resize("row", r, n * PT_TO_PX);
+    }, (v) => (isNaN(Number(v)) || Number(v) < 0 || Number(v) > 409 ? "Enter a number from 0 to 409." : null), "number");
+  };
+  const colWidth = () => {
+    const { c1 } = colsOfSel();
+    ask("Column Width", "Column width (characters):", String(Math.round((ws.colWidth(c1) ?? 8.43) * 100) / 100), (v) => {
+      const n = Number(v);
+      const { c1: a, c2: b } = colsOfSel();
+      for (let c = a; c <= b; c++) { const ci = ws.cols.get(c) ?? {}; ci.width = n; ci.customWidth = true; ci.hidden = n <= 0 || undefined; ws.cols.set(c, ci); }
+      wb.markDirty(ws);
+      bump();
+    }, (v) => (isNaN(Number(v)) || Number(v) < 0 || Number(v) > 255 ? "Enter a number from 0 to 255." : null), "number");
+  };
+  const autofit = (axis: "row" | "col") => {
+    if (axis === "col") { const { c1, c2 } = colsOfSel(); for (let c = c1; c <= c2; c++) resize("col", c, autoFitWidth(ws, c)); return; }
+    const { r1, r2 } = rowsOfSel();
+    for (let r = r1; r <= r2; r++) { const ri = ws.rows.get(r); if (ri) { ri.height = undefined; ri.customHeight = undefined; ri.hidden = undefined; } }
+    wb.markDirty(ws);
+    bump();
+  };
+  const hide = (axis: "row" | "col", on: boolean) => {
+    if (axis === "row") { const { r1, r2 } = rowsOfSel(); for (let r = r1; r <= r2; r++) { const ri = ws.rows.get(r) ?? {}; ri.hidden = on || undefined; ws.rows.set(r, ri); } }
+    else { const { c1, c2 } = colsOfSel(); for (let c = c1; c <= c2; c++) { const ci = ws.cols.get(c) ?? {}; ci.hidden = on || undefined; if (!on && ci.width === 0) ci.width = undefined; ws.cols.set(c, ci); } }
+    wb.markDirty(ws);
+    bump();
+  };
+
+  const fillDir = (dir: "down" | "right") => {
+    const a = lastArea();
+    if (dir === "down" ? a.r1 === a.r2 : a.c1 === a.c2) return;
+    pushUndo(snapshot(ws, [a]));
+    for (let r = a.r1; r <= Math.min(a.r2, a.r1 + 20000); r++) for (let c = a.c1; c <= Math.min(a.c2, a.c1 + 500); c++) {
+      if (dir === "down" ? r === a.r1 : c === a.c1) continue;
+      const src = dir === "down" ? ws.getCell(a.r1, c) : ws.getCell(r, a.c1);
+      const k = cellKey(r, c);
+      if (!src) { ws.cells.delete(k); wb.noteCell(ws, r, c); continue; }
+      const copy = structuredClone(src);
+      if (copy.f) copy.f = shiftFormula(copy.f, dir === "down" ? r - a.r1 : 0, dir === "right" ? c - a.c1 : 0);
+      if (copy.fa) copy.fa = formatRange({ r1: r, c1: c, r2: r, c2: c });
+      ws.cells.set(k, copy);
+      wb.noteCell(ws, r, c);
+    }
+    wb.markDirty(ws);
+    bump();
+  };
+  const clearX = (k: ClearKind) => {
+    if (k === "contents") return clearSelection();
+    const s = selRef.current;
+    pushUndo(snapshot(ws, s.areas));
+    for (const a of s.areas) clearRange(ws, a, { contents: k === "all", formats: true });
+    wb.markDirty(ws);
+    bump();
+  };
+  const sortX = (desc: boolean) => {
+    const a = currentRegion(ws, lastArea(), sel.active);
+    if (a.r2 - a.r1 < 1) return;
+    const keyCol = clamp(sel.active.col, a.c1, a.c2);
+    const header = hasHeader(ws, a);
+    const top = a.r1 + (header ? 1 : 0);
+    const rows: { r: number; cells: (Cell | undefined)[] }[] = [];
+    for (let r = top; r <= a.r2; r++) rows.push({ r, cells: Array.from({ length: a.c2 - a.c1 + 1 }, (_, i) => ws.getCell(r, a.c1 + i)) });
+    const kv = (x: (typeof rows)[number]) => x.cells[keyCol - a.c1]?.v;
+    rows.sort((p, q) => compareForSort(kv(p), kv(q), desc));
+    pushUndo(snapshot(ws, [a]));
+    rows.forEach((row, i) => row.cells.forEach((cell, j) => {
+      const r = top + i, c = a.c1 + j, k = cellKey(r, c);
+      if (!cell) ws.cells.delete(k);
+      else {
+        const copy = structuredClone(cell);
+        if (copy.f) copy.f = shiftFormula(copy.f, r - row.r, 0);
+        ws.cells.set(k, copy);
+      }
+      wb.noteCell(ws, r, c);
+    }));
+    wb.markDirty(ws);
+    setSel({ areas: [a], active: { row: top, col: keyCol } }, false);
+    bump();
+  };
+  const removeDuplicates = () => {
+    const a = currentRegion(ws, lastArea(), sel.active);
+    const header = hasHeader(ws, a);
+    const seen = new Set<string>();
+    const keep: number[] = [];
+    for (let r = a.r1 + (header ? 1 : 0); r <= a.r2; r++) {
+      const key = JSON.stringify(Array.from({ length: a.c2 - a.c1 + 1 }, (_, i) => ws.getCell(r, a.c1 + i)?.v ?? null));
+      if (!seen.has(key)) { seen.add(key); keep.push(r); }
+    }
+    const total = a.r2 - a.r1 + 1 - (header ? 1 : 0);
+    const removed = total - keep.length;
+    if (removed > 0) {
+      pushUndo(snapshot(ws, [a]));
+      const rowsData = keep.map((r) => Array.from({ length: a.c2 - a.c1 + 1 }, (_, i) => ws.getCell(r, a.c1 + i)));
+      for (let r = a.r1 + (header ? 1 : 0); r <= a.r2; r++) for (let c = a.c1; c <= a.c2; c++) { ws.cells.delete(cellKey(r, c)); wb.noteCell(ws, r, c); }
+      rowsData.forEach((cells, i) => cells.forEach((cell, j) => { if (cell) ws.cells.set(cellKey(a.r1 + (header ? 1 : 0) + i, a.c1 + j), structuredClone(cell)); }));
+      wb.markDirty(ws);
+      bump();
+    }
+    info("Remove Duplicates", <div className="msg">{removed ? `${removed} duplicate value${removed === 1 ? "" : "s"} found and removed; ${keep.length} unique value${keep.length === 1 ? "" : "s"} remain.` : "No duplicate values found."}</div>);
+  };
+
+  const findApi: FindApi = {
+    next: (q, o) => {
+      const hit = findNext(ws, q, o, sel.active);
+      if (!hit) return false;
+      setSel({ areas: [{ r1: hit.row, c1: hit.col, r2: hit.row, c2: hit.col }], active: hit });
+      grid.current?.ensureVisible(hit.row, hit.col);
+      return true;
+    },
+    replace: (q, w, o) => {
+      const { row, col } = selRef.current.active;
+      if (cellMatches(ws, row, col, q, o)) {
+        pushUndo(snapshot(ws, [{ r1: row, c1: col, r2: row, c2: col }]));
+        vbaToCell(ws, row, col, replaceIn(editTextOf(ws, row, col), q, w, o));
+        wb.markDirty(ws);
+        bump();
+      }
+      return findApi.next(q, o);
+    },
+    replaceAll: (q, w, o) => {
+      const hits = [...ws.cells.keys()].filter((k) => cellMatches(ws, keyRow(k), keyCol(k), q, o));
+      if (!hits.length) return 0;
+      pushUndo(snapshot(ws, hits.map((k) => ({ r1: keyRow(k), c1: keyCol(k), r2: keyRow(k), c2: keyCol(k) }))));
+      for (const k of hits) vbaToCell(ws, keyRow(k), keyCol(k), replaceIn(editTextOf(ws, keyRow(k), keyCol(k)), q, w, o));
+      wb.markDirty(ws);
+      bump();
+      return hits.length;
+    },
+  };
+  const goToDialog = () => ask("Go To", "Reference:", nameBox, goTo, (v) => (parseRange(v.trim()) || wb.findName(v.trim(), wb.activeSheet) ? null : "Enter a cell reference like B12 or a defined name."));
+
+  const calcNow = () => { wb.calc?.markFull(); bump(); setStatus("Calculated"); setTimeout(() => setStatus((s) => (s === "Calculated" ? false : s)), 1500); };
+  const toggleShowFormulas = () => { if (showFormulas.has(ws)) showFormulas.delete(ws); else showFormulas.add(ws); bump(); };
+  const nameManager = () => info("Name Manager", (
+    <table className="dlg-table">
+      <thead><tr><th>Name</th><th>Refers To</th><th>Scope</th></tr></thead>
+      <tbody>
+        {wb.names.filter((n) => !n.hidden && !n.name.startsWith("_xlnm")).map((n) => (
+          <tr key={n.name + n.localSheet} onDoubleClick={() => { closeDialog(); goTo(n.name); }}><td>{n.name}</td><td>={n.ref}</td><td>{n.localSheet === undefined ? "Workbook" : wb.sheets[n.localSheet]?.name}</td></tr>
+        ))}
+        {!wb.names.some((n) => !n.hidden && !n.name.startsWith("_xlnm")) && <tr><td colSpan={3} className="muted">This workbook has no defined names.</td></tr>}
+      </tbody>
+    </table>
+  ));
+  const insertNow = (kind: "date" | "time") => {
+    const { row, col } = sel.active;
+    const now = new Date();
+    pushUndo(snapshot(ws, [{ r1: row, c1: col, r2: row, c2: col }]));
+    const serial = (now.getTime() - now.getTimezoneOffset() * 60000) / 86400000 + 25569;
+    const cell = ws.ensureCell(row, col);
+    cell.f = undefined; cell.fa = undefined;
+    cell.v = kind === "date" ? Math.floor(serial) : serial - Math.floor(serial);
+    cell.s = wb.styles.derive(cell.s, (s) => ({ ...s, numFmt: kind === "date" ? "m/d/yyyy" : "h:mm AM/PM" }));
+    wb.noteCell(ws, row, col);
+    wb.markDirty(ws);
+    bump();
+  };
+
+  const page = (fn: (p: Worksheet["pageSetup"]) => void) => { fn(ws.pageSetup); wb.markDirty(ws); bump(); };
+  const MARGINS = { normal: { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 }, wide: { left: 1, right: 1, top: 1, bottom: 1, header: 0.5, footer: 0.5 }, narrow: { left: 0.25, right: 0.25, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 } };
+  const exportPdfNow = async () => {
+    const name = doc.name.replace(/\.\w+$/, "") + ".pdf";
+    let path: string | null = name;
+    if (isTauri) {
+      const { save: pick } = await import("@tauri-apps/plugin-dialog");
+      path = await pick({ defaultPath: name, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+      if (!path) return;
+    }
+    await runPdfJobs([{ sheets: [ws], path }]);
+  };
+  const workbookStats = () => {
+    let cells = 0, formulas = 0;
+    for (const s of wb.sheets) for (const c of s.cells.values()) { if (c.v !== undefined && c.v !== "") cells++; if (c.f) formulas++; }
+    const used = ws.usedRange();
+    info("Workbook Statistics", (
+      <table className="dlg-table">
+        <tbody>
+          <tr><th colSpan={2}>Current sheet</th></tr>
+          <tr><td>End of sheet</td><td>{used ? formatRange({ r1: used.r2, c1: used.c2, r2: used.r2, c2: used.c2 }) : "A1"}</td></tr>
+          <tr><td>Cells with data</td><td>{[...ws.cells.values()].filter((c) => c.v !== undefined && c.v !== "").length}</td></tr>
+          <tr><td>Formulas</td><td>{[...ws.cells.values()].filter((c) => c.f).length}</td></tr>
+          <tr><th colSpan={2}>Workbook</th></tr>
+          <tr><td>Sheets</td><td>{wb.sheets.length}</td></tr>
+          <tr><td>Cells with data</td><td>{cells}</td></tr>
+          <tr><td>Formulas</td><td>{formulas}</td></tr>
+          <tr><td>Macros</td><td>{doc.session.macros().length}</td></tr>
+        </tbody>
+      </table>
+    ));
+  };
+  const zoomToSelection = () => {
+    const a = lastArea();
+    const g = buildGeometry(ws);
+    const w = g.cols.pos(Math.min(a.c2, 16384) + 1) - g.cols.pos(a.c1), h = g.rows.pos(Math.min(a.r2, 1048576) + 1) - g.rows.pos(a.r1);
+    const box = document.querySelector(".grid-wrap")?.getBoundingClientRect();
+    if (!box || !w || !h) return;
+    setZoom(Math.min(400, Math.max(10, Math.floor(Math.min((box.width - 50) / w, (box.height - 30) / h) * 100))));
+    grid.current?.ensureVisible(a.r1, a.c1);
+  };
+  const freeze = (k: FreezeKind) => {
+    const v = ws.view;
+    if (k === "none") { v.frozenRows = 0; v.frozenCols = 0; }
+    else if (k === "top") { v.frozenRows = 1; v.frozenCols = 0; v.topLeftCell = undefined; }
+    else if (k === "first") { v.frozenRows = 0; v.frozenCols = 1; v.topLeftCell = undefined; }
+    else { v.frozenRows = 0; v.frozenCols = 0; return toggleFreeze(); }
+    wb.markDirty(ws);
+    bump();
+  };
+  const macroSecurity = () => {
+    const trusted = localStorage.getItem(trustKey(doc.name)) === "1";
+    setDialog(
+      <Dialog title="Macro Security" onClose={closeDialog} actions={[
+        ...(trusted ? [{ label: "Stop trusting this file", onClick: () => { localStorage.removeItem(trustKey(doc.name)); closeDialog(); } }] : []),
+        { label: "OK", primary: true, onClick: closeDialog },
+      ]}>
+        <div className="msg">
+          Macros in workbooks are turned off until you enable them for each file.{"\n\n"}
+          {doc.session.runtime ? (trusted ? `'${doc.name}' is trusted: its macros run automatically when it opens.` : doc.macrosEnabled ? `Macros are enabled for '${doc.name}' until you close it.` : `Macros in '${doc.name}' are disabled.`) : "This workbook has no macros."}
+        </div>
+      </Dialog>,
+    );
+  };
+  const shortcuts = () => info("Keyboard shortcuts", (
+    <table className="dlg-table">
+      <tbody>
+        {SHORTCUTS.map(([k, d]) => <tr key={k}><td><kbd>{k}</kbd></td><td>{d}</td></tr>)}
+      </tbody>
+    </table>
+  ));
+  const about = () => info("About Sheets", (
+    <div className="msg">
+      <b>Sheets</b> — a private, local spreadsheet app. Your files never leave this device.{"\n\n"}
+      Formula engine: BetterOffice xlsx-calc 0.7.1 (Apache-2.0), © 2026 Elia Hilse, The OpenOOXML Project.{"\n"}
+      {FUNCTION_NAMES.length} worksheet functions available.
+    </div>
+  ));
+  const [backstage, setBackstage] = useState<string | null>(null);
+
+
   // ---- render ------------------------------------------------------------------------
 
   const barText = edit ? edit.text : editTextOf(ws, sel.active.row, sel.active.col);
@@ -827,42 +1296,70 @@ export function App() {
     grid.current?.focus();
   };
 
-  const formulaBar = (
+  const barInput = (
+    <input
+      className="fbar-input"
+      data-formula-bar="1"
+      value={barText}
+      aria-label="Formula bar"
+      spellCheck={false}
+      onFocus={() => { if (!edit) setEdit({ row: sel.active.row, col: sel.active.col, text: barText, where: "bar" }); }}
+      onChange={(e) => setEdit({ row: sel.active.row, col: sel.active.col, ...(edit ?? {}), text: e.target.value, where: "bar" })}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") { e.preventDefault(); commitEdit("down"); }
+        else if (e.key === "Tab") { e.preventDefault(); commitEdit("right"); }
+        else if (e.key === "Escape") { setEdit(null); grid.current?.focus(); }
+      }}
+    />
+  );
+  const names = wb.names.filter((n) => !n.hidden && !n.name.startsWith("_xlnm") && (n.localSheet === undefined || n.localSheet === wb.activeSheet));
+  const formulaBar = phone ? (
     <div className="fbar">
       <input className="fbar-name" defaultValue={nameBox} key={nameBox} onKeyDown={(e) => { if (e.key === "Enter") goTo(e.currentTarget.value); }} aria-label="Name box" />
-      <span className="fbar-fx">fx</span>
-      <input
-        className="fbar-input"
-        data-formula-bar="1"
-        value={barText}
-        aria-label="Formula bar"
-        onFocus={() => { if (!edit) setEdit({ row: sel.active.row, col: sel.active.col, text: barText, where: "bar" }); }}
-        onChange={(e) => setEdit({ row: sel.active.row, col: sel.active.col, ...(edit ?? {}), text: e.target.value, where: "bar" })}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") { e.preventDefault(); commitEdit("down"); }
-          else if (e.key === "Tab") { e.preventDefault(); commitEdit("right"); }
-          else if (e.key === "Escape") { setEdit(null); grid.current?.focus(); }
-        }}
-      />
+      <button className="fbar-btn fx" aria-label="Insert Function" onMouseDown={(e) => e.preventDefault()} onClick={insertFunction}>{I("fx", 20)}</button>
+      {barInput}
+      {edit && <button className="fbar-btn ok" aria-label="Enter" onMouseDown={(e) => e.preventDefault()} onClick={() => commitEdit("none")}>{I("check2", 22)}</button>}
+    </div>
+  ) : !formulaBarOn ? null : (
+    <div className="fbar xl">
+      <span className="fbar-namewrap">
+        <input className="fbar-name" defaultValue={nameBox} key={nameBox} onKeyDown={(e) => { if (e.key === "Enter") goTo(e.currentTarget.value); if (e.key === "Escape") { e.currentTarget.value = nameBox; grid.current?.focus(); } }} onFocus={(e) => e.currentTarget.select()} aria-label="Name box" title="Name Box" />
+        <button className="fbar-namedd" title="Defined names" aria-label="Defined names" onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => { const r = e.currentTarget.parentElement!.getBoundingClientRect(); setCtx({ anchor: r, items: names.length ? names.map((n) => ({ label: n.name, onClick: () => goTo(n.name) })) : [{ label: "No names defined", disabled: true }] }); }}>
+          {I("chevronDown", 10)}
+        </button>
+      </span>
+      <span className="fbar-dots" aria-hidden="true">⋮</span>
+      <button className="fbar-btn" title="Cancel" aria-label="Cancel" disabled={!edit} onMouseDown={(e) => e.preventDefault()} onClick={() => { setEdit(null); grid.current?.focus(); }}>{I("cross", 16)}</button>
+      <button className="fbar-btn" title="Enter" aria-label="Enter" disabled={!edit} onMouseDown={(e) => e.preventDefault()} onClick={() => commitEdit("none")}>{I("check2", 16)}</button>
+      <button className="fbar-btn fx" title="Insert Function" aria-label="Insert Function" onMouseDown={(e) => e.preventDefault()} onClick={insertFunction}>{I("fx", 18)}</button>
+      {barInput}
     </div>
   );
 
   const sheetTabs = (
     <div className="tabs">
+      {!phone && (
+        <span className="tabs-nav">
+          <button aria-label="Previous sheet" title="Previous sheet" onClick={() => switchSheet(-1)}>{I("chevronLeft", 12)}</button>
+          <button aria-label="Next sheet" title="Next sheet" onClick={() => switchSheet(1)}>{I("chevronRight", 12)}</button>
+        </span>
+      )}
       <div className="tabs-scroll">
         {visibleSheets.map(({ s, i }) => (
           <button
             key={i}
             className={"tab" + (i === wb.activeSheet ? " active" : "")}
-            style={s.tabColor ? { borderBottomColor: `#${s.tabColor.slice(-6)}` } : undefined}
+            style={s.tabColor ? ({ "--tab": `#${s.tabColor.slice(-6)}` } as React.CSSProperties) : undefined}
             onClick={() => activateSheet(i)}
-            onDoubleClick={() => renameSheet(i)}
+            onDoubleClick={() => renameSheetX(i)}
+            onContextMenu={(e) => { e.preventDefault(); activateSheet(i); setCtx({ anchor: { x: e.clientX, y: e.clientY }, items: tabMenu(x) }); }}
           >
             {s.name}
           </button>
         ))}
       </div>
-      <button className="tab add" onClick={addSheet} aria-label="New sheet" title="New sheet">+</button>
+      <button className="tab add" onClick={addSheet} aria-label="New sheet" title="New sheet">{phone ? "+" : I("plus", 14)}</button>
     </div>
   );
 
@@ -890,6 +1387,7 @@ export function App() {
       onShape={onShape}
       onResize={resize}
       onKey={onKey}
+      onContextMenu={(cx, cy, where) => setCtx({ anchor: { x: cx, y: cy }, items: cellMenu(x, where) })}
     />
   );
 
@@ -907,52 +1405,115 @@ export function App() {
   const fillRgb = activeStyle.fill.pattern === "solid" ? activeStyle.fill.fg?.rgb?.slice(-6) : undefined;
 
   const fileMenu: PhoneMenuItem[] = [
-    { icon: "📄", label: "New", onClick: () => void newBook() },
-    { icon: "📂", label: "Open…", onClick: () => void open() },
-    { icon: "💾", label: "Save", onClick: () => void save() },
-    { icon: "📝", label: "Save as…", onClick: () => void save(true) },
+    { icon: "new", label: "New", onClick: () => void newBook() },
+    { icon: "open", label: "Open", onClick: () => void open() },
+    { icon: "save", label: "Save", onClick: () => void save() },
+    { icon: "saveAs", label: "Save As", onClick: () => void save(true) },
+    { icon: "pdf", label: "Export to PDF", onClick: () => void exportPdfNow() },
+    { icon: "info", label: "About Sheets", onClick: about },
   ];
 
+  const x: Actions = {
+    ws, style: activeStyle, fillRgb, canUndo: undo.current.length > 0, canRedo: redo.current.length > 0,
+    macrosEnabled: doc.macrosEnabled, hasMacros: !!doc.session.runtime, showingFormulas: showFormulas.has(ws), formulaBarOn, zoomPct: Math.round(zoom * 100),
+    numberFormats: NUMBER_FORMATS, swatches: SWATCHES,
+    undo: doUndo, redo: doRedo, copy: (cut) => void copyButton(cut), paste: () => void pasteButton(), pasteValues: () => void pasteValues(),
+    setFontName, setFontSize, growFont, toggleFont, toggleUnderline: setUnderline, setFill, setFontColor, setBorders: (k) => setBordersX(k),
+    setAlign, setVAlign, indent, toggleWrap, merge, setNumFmt, decimals, formatCells, cellStyle,
+    insertDelete, addSheet, deleteSheet, renameSheet: () => renameSheetX(), hideSheet, unhideSheet, tabColor,
+    rowHeight, colWidth, autofit, hide, autoSum, fill: fillDir, clear: clearX, sort: sortX,
+    find: (r) => setFindOpen(r), goTo: goToDialog, insertFunction: (n) => (n ? insertFunctionNamed(n) : insertFunction()), calcNow, toggleShowFormulas, nameManager,
+    removeDuplicates, insertNow, orientation: (o) => page((p) => { p.orientation = o; }), margins: (k) => page((p) => { p.margins = MARGINS[k]; }),
+    paperSize: (n) => page((p) => { p.paperSize = n; }), togglePrintGridlines: () => page((p) => { p.printGridlines = !p.printGridlines || undefined; }), exportPdf: () => void exportPdfNow(),
+    workbookStats, toggleGridlines: () => { ws.view.showGridLines = !ws.view.showGridLines; wb.markDirty(ws); bump(); },
+    toggleHeadings: () => { ws.view.showHeaders = ws.view.showHeaders === false ? undefined : false; wb.markDirty(ws); bump(); },
+    toggleFormulaBar: () => setFormulaBarOn((v) => !v), setZoom, zoomDialog: () => setDialog(<ZoomDialog value={Math.round(zoom * 100)} onOk={setZoom} onClose={closeDialog} />),
+    zoomToSelection, freeze, macros: openMacros, enableMacros: () => enableMacros(false), macroSecurity,
+    newBook: () => void newBook(), open: () => void open(), save: (as) => void save(as), backstage: (p) => setBackstage(p ?? "home"), shortcuts, about,
+  };
+  const cmds = useMemo(() => commandList(x), [version, doc, ws, sel, formulaBarOn]);
+
   if (phone) {
+    const P = (name: string) => I(name, 22);
+    const sq = (icon: string, label: string, onClick: () => void, active?: boolean) => <PhoneIconBtn key={label} icon={P(icon)} label={label} active={active} onClick={onClick} />;
+    const fontSel = (
+      <select className="os-select" value={activeStyle.font.name || "Calibri"} onChange={(e) => setFontName(e.target.value)} aria-label="Font">
+        {[...new Set([activeStyle.font.name || "Calibri", "Aptos", "Arial", "Calibri", "Cambria", "Consolas", "Courier New", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana"])].sort().map((f) => <option key={f}>{f}</option>)}
+      </select>
+    );
+    const swatchRow = (pick: (c: string | null) => void, current: string | undefined, noneIs: string) => (
+      <div className="swatches">{SWATCHES.map((c) => <button key={c} className={"swatch" + (current === c ? " on" : "")} style={{ background: `#${c}` }} onClick={() => pick(c === noneIs ? null : c)} aria-label={c} />)}</div>
+    );
     const tabs = [
       {
         id: "home", label: "Home", content: (
           <>
             <PhoneGroup>
+              <div className="ph-fontrow">{fontSel}{sizeSelect}</div>
               <PhoneIconRow>
-                <PhoneIconBtn icon={<b>B</b>} label="Bold" active={!!activeStyle.font.bold} onClick={() => toggleFont("bold")} />
-                <PhoneIconBtn icon={<i>I</i>} label="Italic" active={!!activeStyle.font.italic} onClick={() => toggleFont("italic")} />
-                <PhoneIconBtn icon={<u>U</u>} label="Underline" active={!!activeStyle.font.underline} onClick={toggleUnderline} />
-                <PhoneIconBtn icon={<s>S</s>} label="Strikethrough" active={!!activeStyle.font.strike} onClick={() => toggleFont("strike")} />
-              </PhoneIconRow>
-              <PhoneIconRow>
-                <PhoneIconBtn icon="⇤" label="Align left" active={activeStyle.alignment.horizontal === "left"} onClick={() => setAlign("left")} />
-                <PhoneIconBtn icon="≡" label="Center" active={activeStyle.alignment.horizontal === "center"} onClick={() => setAlign("center")} />
-                <PhoneIconBtn icon="⇥" label="Align right" active={activeStyle.alignment.horizontal === "right"} onClick={() => setAlign("right")} />
-                <PhoneIconBtn icon="↵" label="Wrap text" active={!!activeStyle.alignment.wrapText} onClick={toggleWrap} />
+                {sq("bold", "Bold", () => toggleFont("bold"), !!activeStyle.font.bold)}
+                {sq("italic", "Italic", () => toggleFont("italic"), !!activeStyle.font.italic)}
+                {sq("underline", "Underline", () => setUnderline(), !!activeStyle.font.underline)}
+                {sq("strike", "Strikethrough", () => toggleFont("strike"), !!activeStyle.font.strike)}
+                {sq("grow", "Increase font size", () => growFont(1))}
+                {sq("shrink", "Decrease font size", () => growFont(-1))}
               </PhoneIconRow>
             </PhoneGroup>
-            <PhoneGroup title="Fill colour">
-              <div className="swatches">{SWATCHES.map((c) => <button key={c} className={"swatch" + (fillRgb === c ? " on" : "")} style={{ background: `#${c}` }} onClick={() => setFill(c === "FFFFFF" ? null : c)} aria-label={`Fill ${c}`} />)}</div>
+            <PhoneGroup title="Fill Color">{swatchRow(setFill, fillRgb, "FFFFFF")}</PhoneGroup>
+            <PhoneGroup title="Font Color">{swatchRow(setFontColor, activeStyle.font.color?.rgb?.slice(-6), "000000")}</PhoneGroup>
+            <PhoneGroup title="Alignment">
+              <PhoneIconRow>
+                {sq("alignLeft", "Align left", () => setAlign("left"), activeStyle.alignment.horizontal === "left")}
+                {sq("alignCenter", "Center", () => setAlign("center"), activeStyle.alignment.horizontal === "center")}
+                {sq("alignRight", "Align right", () => setAlign("right"), activeStyle.alignment.horizontal === "right")}
+                {sq("alignTop", "Top align", () => setVAlign("top"), activeStyle.alignment.vertical === "top")}
+                {sq("alignMiddle", "Middle align", () => setVAlign("center"), activeStyle.alignment.vertical === "center")}
+                {sq("alignBottom", "Bottom align", () => setVAlign("bottom"), !activeStyle.alignment.vertical || activeStyle.alignment.vertical === "bottom")}
+              </PhoneIconRow>
+              <PhoneCmd icon={P("wrap")} label="Wrap Text" active={!!activeStyle.alignment.wrapText} onClick={toggleWrap} />
+              <PhoneCmd icon={P("merge")} label="Merge & Center" onClick={() => merge("center")} />
             </PhoneGroup>
-            <PhoneGroup title="Font colour">
-              <div className="swatches">{SWATCHES.map((c) => <button key={c} className="swatch" style={{ background: `#${c}` }} onClick={() => setFontColor(c === "000000" ? null : c)} aria-label={`Font ${c}`} />)}</div>
+            <PhoneGroup title="Borders">
+              <PhoneIconRow>
+                {sq("borderBottom", "Bottom border", () => setBordersX("bottom"))}
+                {sq("borderAll", "All borders", () => setBordersX("all"))}
+                {sq("borderOutline", "Outside borders", () => setBordersX("outline"))}
+                {sq("borderThickBottom", "Thick bottom border", () => setBordersX("thickBottom"))}
+                {sq("borderNone", "No border", () => setBordersX("none"))}
+              </PhoneIconRow>
             </PhoneGroup>
-            <PhoneGroup>
-              <PhoneCmd icon="⎘" label="Copy" onClick={() => void copyButton(false)} />
-              <PhoneCmd icon="✂" label="Cut" onClick={() => void copyButton(true)} />
-              <PhoneCmd icon="📋" label="Paste" onClick={() => void pasteButton()} />
+            <PhoneGroup title="Number Format">
+              <PhoneCmd icon={P("currency")} label="Number Format" detail={fmtSelect} onClick={() => {}} />
+              <PhoneIconRow>
+                {sq("currency", "Accounting", () => setNumFmt(NUMBER_FORMATS[3].fmt))}
+                {sq("percent", "Percent", () => setNumFmt("0%"))}
+                {sq("comma", "Comma style", () => setNumFmt('_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)'))}
+                {sq("decInc", "Increase decimal", () => decimals(1))}
+                {sq("decDec", "Decrease decimal", () => decimals(-1))}
+              </PhoneIconRow>
             </PhoneGroup>
-            <PhoneGroup>
-              <PhoneCmd icon="🔢" label="Number format" detail={fmtSelect} onClick={() => {}} />
-              <PhoneCmd icon="A" label="Font size" detail={sizeSelect} onClick={() => {}} />
-              <PhoneCmd icon="⊞" label="All borders" onClick={() => setBorders("all")} />
-              <PhoneCmd icon="▭" label="Outside borders" onClick={() => setBorders("outline")} />
-              <PhoneCmd icon="⊟" label="No borders" onClick={() => setBorders("none")} />
-              <PhoneCmd icon="⇔" label="Merge & center" onClick={toggleMerge} />
-              <PhoneCmd icon="Σ" label="AutoSum" onClick={autoSum} />
-              <PhoneCmd icon="ƒx" label="Insert function" onClick={insertFunction} />
-              <PhoneCmd icon="⌫" label="Clear contents" onClick={clearSelection} />
+            <PhoneGroup title="Cells">
+              <PhoneCmd icon={P("cellStyles")} label="Cell Styles" onClick={(() => {}) as () => void} detail={
+                <select className="os-select" value="" onChange={(e) => e.target.value && cellStyle(e.target.value)} aria-label="Cell style">
+                  <option value="">Choose…</option>
+                  {CELL_STYLES.map((c) => <option key={c.name}>{c.name}</option>)}
+                </select>
+              } />
+              <PhoneCmd icon={P("insertCells")} label="Insert Rows" onClick={() => insertDelete("row", false)} />
+              <PhoneCmd icon={P("insertCells")} label="Insert Columns" onClick={() => insertDelete("col", false)} />
+              <PhoneCmd icon={P("deleteCells")} label="Delete Rows" onClick={() => insertDelete("row", true)} />
+              <PhoneCmd icon={P("deleteCells")} label="Delete Columns" onClick={() => insertDelete("col", true)} />
+              <PhoneCmd icon={P("autofit")} label="AutoFit Column Width" onClick={() => autofit("col")} />
+              <PhoneCmd icon={P("clear")} label="Clear Contents" onClick={clearSelection} />
+              <PhoneCmd icon={P("formatCells")} label="Clear Formats" onClick={() => clearX("formats")} />
+            </PhoneGroup>
+            <PhoneGroup title="Editing">
+              <PhoneCmd icon={P("autosum")} label="AutoSum" onClick={() => autoSum()} />
+              <PhoneCmd icon={P("sortAZ")} label="Sort A to Z" onClick={() => sortX(false)} />
+              <PhoneCmd icon={P("sortZA")} label="Sort Z to A" onClick={() => sortX(true)} />
+              <PhoneCmd icon={P("find")} label="Find" onClick={() => setFindOpen(false)} />
+              <PhoneCmd icon={P("replace")} label="Replace" onClick={() => setFindOpen(true)} />
+              <PhoneCmd icon={P("fillDown")} label="Fill Down" onClick={() => fillDir("down")} />
             </PhoneGroup>
           </>
         ),
@@ -960,30 +1521,79 @@ export function App() {
       {
         id: "insert", label: "Insert", content: (
           <PhoneGroup>
-            <PhoneCmd icon="↧" label="Insert rows" onClick={() => insertDelete("row", false)} />
-            <PhoneCmd icon="↦" label="Insert columns" onClick={() => insertDelete("col", false)} />
-            <PhoneCmd icon="✕" label="Delete rows" onClick={() => insertDelete("row", true)} />
-            <PhoneCmd icon="✕" label="Delete columns" onClick={() => insertDelete("col", true)} />
-            <PhoneCmd icon="＋" label="New sheet" onClick={addSheet} />
+            <PhoneCmd icon={P("insertCells")} label="Rows" onClick={() => insertDelete("row", false)} />
+            <PhoneCmd icon={P("insertCells")} label="Columns" onClick={() => insertDelete("col", false)} />
+            <PhoneCmd icon={P("newSheet")} label="Sheet" onClick={addSheet} />
+            <PhoneCmd icon={P("fx")} label="Function" onClick={insertFunction} />
+            <PhoneCmd icon={P("date")} label="Today's Date" onClick={() => insertNow("date")} />
+            <PhoneCmd icon={P("recent")} label="Current Time" onClick={() => insertNow("time")} />
+          </PhoneGroup>
+        ),
+      },
+      {
+        id: "formulas", label: "Formulas", content: (
+          <>
+            <PhoneGroup>
+              <PhoneCmd icon={P("fx")} label="Insert Function" onClick={insertFunction} />
+              <PhoneCmd icon={P("autosum")} label="AutoSum" detail="Σ" onClick={() => autoSum()} />
+              <PhoneCmd icon={P("autosum")} label="Average" onClick={() => autoSum("AVERAGE")} />
+              <PhoneCmd icon={P("autosum")} label="Count Numbers" onClick={() => autoSum("COUNT")} />
+              <PhoneCmd icon={P("autosum")} label="Max" onClick={() => autoSum("MAX")} />
+              <PhoneCmd icon={P("autosum")} label="Min" onClick={() => autoSum("MIN")} />
+            </PhoneGroup>
+            <PhoneGroup title="Function Library">
+              {[...FN_CATEGORIES, ...MORE_CATEGORIES].map((c) => (
+                <PhoneCmd key={c.name} icon={P(c.icon)} label={c.name} detail={
+                  <select className="os-select" value="" onChange={(e) => e.target.value && insertFunctionNamed(e.target.value)} aria-label={c.name}>
+                    <option value="">{c.fns.length} functions</option>
+                    {c.fns.map((f) => <option key={f}>{f}</option>)}
+                  </select>
+                } onClick={() => {}} />
+              ))}
+            </PhoneGroup>
+            <PhoneGroup>
+              <PhoneCmd icon={P("showFormulas")} label="Show Formulas" active={showFormulas.has(ws)} onClick={toggleShowFormulas} />
+              <PhoneCmd icon={P("calcNow")} label="Calculate Now" onClick={calcNow} />
+              <PhoneCmd icon={P("nameManager")} label="Name Manager" onClick={nameManager} />
+            </PhoneGroup>
+          </>
+        ),
+      },
+      {
+        id: "data", label: "Data", content: (
+          <PhoneGroup>
+            <PhoneCmd icon={P("sortAZ")} label="Sort A to Z" onClick={() => sortX(false)} />
+            <PhoneCmd icon={P("sortZA")} label="Sort Z to A" onClick={() => sortX(true)} />
+            <PhoneCmd icon={P("deleteCells")} label="Remove Duplicates" onClick={removeDuplicates} />
+            <PhoneCmd icon={P("calcNow")} label="Refresh All" onClick={calcNow} />
+          </PhoneGroup>
+        ),
+      },
+      {
+        id: "review", label: "Review", content: (
+          <PhoneGroup>
+            <PhoneCmd icon={P("stats")} label="Workbook Statistics" onClick={workbookStats} />
           </PhoneGroup>
         ),
       },
       {
         id: "view", label: "View", content: (
           <PhoneGroup>
-            <PhoneCmd icon="❄" label={ws.view.frozenRows || ws.view.frozenCols ? "Unfreeze panes" : "Freeze panes"} onClick={toggleFreeze} />
-            <PhoneCmd icon="#" label="Gridlines" active={ws.view.showGridLines} onClick={() => { ws.view.showGridLines = !ws.view.showGridLines; bump(); }} />
-            <PhoneCmd icon="🔍" label="Zoom in" detail={`${Math.round(zoom * 100)}%`} onClick={() => setZoom(zoom * 100 + 10)} />
-            <PhoneCmd icon="🔎" label="Zoom out" onClick={() => setZoom(zoom * 100 - 10)} />
+            <PhoneCmd icon={P("freeze")} label={ws.view.frozenRows || ws.view.frozenCols ? "Unfreeze Panes" : "Freeze Panes"} onClick={toggleFreeze} />
+            <PhoneCmd icon={P("freezeTop")} label="Freeze Top Row" onClick={() => freeze("top")} />
+            <PhoneCmd icon={P("freezeFirst")} label="Freeze First Column" onClick={() => freeze("first")} />
+            <PhoneCmd icon={P("gridlines")} label="Gridlines" active={ws.view.showGridLines} onClick={x.toggleGridlines} />
+            <PhoneCmd icon={P("headings")} label="Headings" active={ws.view.showHeaders !== false} onClick={x.toggleHeadings} />
+            <PhoneCmd icon={P("zoom")} label="Zoom" detail={`${Math.round(zoom * 100)}%`} onClick={() => setDialog(<ZoomDialog value={Math.round(zoom * 100)} onOk={setZoom} onClose={closeDialog} />)} />
           </PhoneGroup>
         ),
       },
       {
         id: "macros", label: "Macros", content: (
           <PhoneGroup>
-            {!doc.macrosEnabled && doc.session.runtime && <PhoneCmd icon="✔" label="Enable macros" onClick={() => enableMacros(false)} />}
+            {!doc.macrosEnabled && doc.session.runtime && <PhoneCmd icon={P("shield")} label="Enable Macros" onClick={() => enableMacros(false)} />}
             {doc.session.macros().map((m) => (
-              <PhoneCmd key={`${m.module}.${m.name}`} icon="▶" label={m.name} detail={m.module} disabled={!doc.macrosEnabled} onClick={() => runMacro(`${m.module}.${m.name}`)} />
+              <PhoneCmd key={`${m.module}.${m.name}`} icon={P("macros")} label={m.name} detail={m.module} disabled={!doc.macrosEnabled} onClick={() => runMacro(`${m.module}.${m.name}`)} />
             ))}
             {!doc.session.runtime && <div className="muted pad">This workbook has no macros.</div>}
           </PhoneGroup>
@@ -993,14 +1603,16 @@ export function App() {
     return (
       <PhoneShell
         appName="Sheets"
+        appIcon={<span className="sheets-chip">S</span>}
         docName={doc.name}
         dirty={doc.dirty}
         accentColor={ACCENT}
         menu={fileMenu}
         actions={
           <>
-            <button className="os-phone-iconbtn" aria-label="Undo" onClick={doUndo}>↶</button>
-            <button className="os-phone-iconbtn" aria-label="Redo" onClick={doRedo}>↷</button>
+            <button className="os-phone-iconbtn" aria-label="Undo" disabled={!undo.current.length} onClick={doUndo}>{I("undo", 22)}</button>
+            <button className="os-phone-iconbtn" aria-label="Redo" disabled={!redo.current.length} onClick={doRedo}>{I("redo", 22)}</button>
+            <button className="os-phone-iconbtn" aria-label="Find" onClick={() => setFindOpen(false)}>{I("search", 22)}</button>
           </>
         }
         tabs={tabs}
@@ -1008,120 +1620,93 @@ export function App() {
         bottomStrip={<>{busy && <div className="busy">{busy}</div>}{sheetTabs}</>}
         toolbar={
           <>
-            <PhoneButton icon={<b>B</b>} label="Bold" active={!!activeStyle.font.bold} onClick={() => toggleFont("bold")} />
-            <PhoneButton icon="🎨" label="Fill" onClick={() => setFill(fillRgb === "FFFF00" ? null : "FFFF00")} />
-            <PhoneButton icon="✎" label="Edit" onClick={() => setEdit({ row: sel.active.row, col: sel.active.col, text: editTextOf(ws, sel.active.row, sel.active.col), where: "cell" })} />
-            <PhoneButton icon="▶" label="Macros" onClick={openMacros} />
+            <PhoneButton icon={P("autosum")} label="AutoSum" onClick={() => autoSum()} />
+            <PhoneButton icon={P("fx")} label="Function" onClick={insertFunction} />
+            <PhoneButton icon={P("bold")} label="Bold" active={!!activeStyle.font.bold} onClick={() => toggleFont("bold")} />
+            <PhoneButton icon={P("fill")} label="Fill" onClick={() => setFill(fillRgb === "FFFF00" ? null : "FFFF00")} />
+            <PhoneButton icon={P("sortAZ")} label="Sort" onClick={() => sortX(false)} />
+            {doc.session.runtime && <PhoneButton icon={P("macros")} label="Macros" onClick={openMacros} />}
           </>
         }
       >
         {gridEl}
+        {findOpen !== null && <FindDialog api={findApi} replace={findOpen} onClose={() => setFindOpen(null)} />}
+        {ctx && <DropMenu anchor={ctx.anchor} items={ctx.items} onClose={() => setCtx(null)} />}
         {dialog}
       </PhoneShell>
     );
   }
 
-  const ribbon = (
-    <Ribbon
-      onFile={() => setDialog(<FileDialog items={fileMenu} onClose={() => setDialog(null)} />)}
-      tabs={[
-        {
-          id: "home", label: "Home", content: (
-            <>
-              <RibbonGroup label="Clipboard">
-                <RibbonButton large icon="📋" label="Paste" onClick={() => void pasteButton()} />
-                <RibbonButton icon="✂" label="Cut" onClick={() => void copyButton(true)} />
-                <RibbonButton icon="⎘" label="Copy" onClick={() => void copyButton(false)} />
-              </RibbonGroup>
-              <RibbonGroup label="Font">
-                {sizeSelect}
-                <RibbonButton iconOnly icon={<b>B</b>} label="Bold (Ctrl+B)" pressed={!!activeStyle.font.bold} onClick={() => toggleFont("bold")} />
-                <RibbonButton iconOnly icon={<i>I</i>} label="Italic (Ctrl+I)" pressed={!!activeStyle.font.italic} onClick={() => toggleFont("italic")} />
-                <RibbonButton iconOnly icon={<u>U</u>} label="Underline (Ctrl+U)" pressed={!!activeStyle.font.underline} onClick={toggleUnderline} />
-                <ColorPick label="Fill colour" icon="🪣" onPick={setFill} />
-                <ColorPick label="Font colour" icon={<span style={{ borderBottom: "3px solid #c00" }}>A</span>} onPick={setFontColor} />
-                <RibbonButton iconOnly icon="⊞" label="All borders" onClick={() => setBorders("all")} />
-                <RibbonButton iconOnly icon="▭" label="Outside borders" onClick={() => setBorders("outline")} />
-                <RibbonButton iconOnly icon="⊟" label="No borders" onClick={() => setBorders("none")} />
-              </RibbonGroup>
-              <RibbonGroup label="Alignment">
-                <RibbonButton iconOnly icon="⇤" label="Align left" pressed={activeStyle.alignment.horizontal === "left"} onClick={() => setAlign("left")} />
-                <RibbonButton iconOnly icon="≡" label="Center" pressed={activeStyle.alignment.horizontal === "center"} onClick={() => setAlign("center")} />
-                <RibbonButton iconOnly icon="⇥" label="Align right" pressed={activeStyle.alignment.horizontal === "right"} onClick={() => setAlign("right")} />
-                <RibbonButton icon="↵" label="Wrap text" pressed={!!activeStyle.alignment.wrapText} onClick={toggleWrap} />
-                <RibbonButton icon="⇔" label="Merge & center" onClick={toggleMerge} />
-              </RibbonGroup>
-              <RibbonGroup label="Number">{fmtSelect}</RibbonGroup>
-              <RibbonGroup label="Cells">
-                <RibbonButton icon="↧" label="Insert rows" onClick={() => insertDelete("row", false)} />
-                <RibbonButton icon="↦" label="Insert columns" onClick={() => insertDelete("col", false)} />
-                <RibbonButton icon="✕" label="Delete rows" onClick={() => insertDelete("row", true)} />
-                <RibbonButton icon="✕" label="Delete columns" onClick={() => insertDelete("col", true)} />
-              </RibbonGroup>
-              <RibbonGroup label="Editing">
-                <RibbonButton icon="↶" label="Undo" onClick={doUndo} disabled={!undo.current.length} />
-                <RibbonButton icon="↷" label="Redo" onClick={doRedo} disabled={!redo.current.length} />
-                <RibbonButton icon="Σ" label="AutoSum" onClick={autoSum} />
-                <RibbonButton icon="ƒx" label="Insert function" onClick={insertFunction} />
-                <RibbonButton icon="⌫" label="Clear" onClick={clearSelection} />
-              </RibbonGroup>
-            </>
-          ),
-        },
-        {
-          id: "view", label: "View", content: (
-            <>
-              <RibbonGroup label="Window">
-                <RibbonButton large icon="❄" label={ws.view.frozenRows || ws.view.frozenCols ? "Unfreeze panes" : "Freeze panes"} onClick={toggleFreeze} />
-              </RibbonGroup>
-              <RibbonGroup label="Show">
-                <RibbonButton icon="#" label="Gridlines" pressed={ws.view.showGridLines} onClick={() => { ws.view.showGridLines = !ws.view.showGridLines; bump(); }} />
-                <RibbonButton icon="A1" label="Headings" pressed={ws.view.showHeaders !== false} onClick={() => { ws.view.showHeaders = ws.view.showHeaders === false ? undefined : false; bump(); }} />
-              </RibbonGroup>
-              <RibbonGroup label="Zoom">
-                <RibbonButton icon="−" label="Zoom out" onClick={() => setZoom(zoom * 100 - 10)} />
-                <RibbonButton icon="100" label="100%" onClick={() => setZoom(100)} />
-                <RibbonButton icon="+" label="Zoom in" onClick={() => setZoom(zoom * 100 + 10)} />
-              </RibbonGroup>
-            </>
-          ),
-        },
-        {
-          id: "dev", label: "Developer", content: (
-            <RibbonGroup label="Code">
-              <RibbonButton large icon="▶" label="Macros" onClick={openMacros} />
-              {!doc.macrosEnabled && doc.session.runtime && <RibbonButton large icon="✔" label="Enable macros" onClick={() => enableMacros(false)} />}
-            </RibbonGroup>
-          ),
-        },
-      ]}
-    />
-  );
+  const backstagePages: BackstagePage[] = [
+    { id: "home", label: "Home", icon: I("home", 20), content: (
+      <>
+        <div className="ox-bs-tiles">
+          <button className="ox-bs-tile" onClick={() => { setBackstage(null); void newBook(); }}><div className="ox-bs-thumb" />Blank workbook</button>
+        </div>
+        <h2 className="ox-bs-h2">Recent</h2>
+        <RecentList onOpen={(p) => { setBackstage(null); void openRecent(p); }} />
+      </>
+    ) },
+    { id: "new", label: "New", icon: I("newDoc", 20), onClick: () => void newBook() },
+    { id: "open", label: "Open", icon: I("open", 20), content: (
+      <>
+        <button className="ox-bs-big" onClick={() => { setBackstage(null); void open(); }}>{I("open", 32)}Browse</button>
+        <h2 className="ox-bs-h2">Recent</h2>
+        <RecentList onOpen={(p) => { setBackstage(null); void openRecent(p); }} />
+      </>
+    ) },
+    { id: "info", label: "Info", icon: I("info", 20), separatorBefore: true, content: (
+      <dl className="ox-bs-props">
+        <dt>Name</dt><dd>{doc.name}</dd>
+        <dt>Location</dt><dd>{doc.path ?? "Not saved yet"}</dd>
+        <dt>Sheets</dt><dd>{wb.sheets.length}</dd>
+        <dt>Macros</dt><dd>{doc.session.runtime ? `${doc.session.macros().length} (${doc.macrosEnabled ? "enabled" : "disabled"})` : "None"}</dd>
+        <dt>Status</dt><dd>{doc.dirty ? "Unsaved changes" : "Saved"}</dd>
+      </dl>
+    ) },
+    { id: "save", label: "Save", icon: I("save", 20), onClick: () => void save() },
+    { id: "saveas", label: "Save As", icon: I("saveAs", 20), onClick: () => void save(true) },
+    { id: "export", label: "Export", icon: I("pdf", 20), content: (
+      <button className="ox-bs-big" onClick={() => { setBackstage(null); void exportPdfNow(); }}>{I("pdf", 32)}Create PDF</button>
+    ) },
+    { id: "close", label: "Close", icon: I("close", 20), separatorBefore: true, onClick: () => void newBook() },
+  ];
+
+  const ribbon = <Ribbon onFile={() => setBackstage("home")} tabs={desktopTabs(x)} />;
+  const zoomPct = Math.round(zoom * 100);
 
   return (
-    <div className="sheets-desktop" style={{ "--accent": ACCENT } as React.CSSProperties}>
+    <div className="sheets-desktop">
       <AppShell
         appName="Sheets"
+        appIcon={<span className="sheets-chip">S</span>}
+        accentColor={ACCENT}
         docName={doc.name}
         dirty={doc.dirty}
+        saveState={doc.path ? "Saved to this PC" : undefined}
+        quickAccess={[
+          { icon: "save", label: "Save (Ctrl+S)", onClick: () => void save() },
+          { icon: "undo", label: "Undo (Ctrl+Z)", onClick: doUndo, disabled: !undo.current.length },
+          { icon: "redo", label: "Redo (Ctrl+Y)", onClick: doRedo, disabled: !redo.current.length },
+        ]}
+        commands={cmds}
         ribbon={ribbon}
-        status={
+        status={<span className="status-text">{busy ?? (status || (edit ? (edit.where === "bar" || edit.text !== editTextOf(ws, edit.row, edit.col) ? "Edit" : "Enter") : doc.macrosEnabled ? "Ready · macros on" : "Ready"))}</span>}
+        statusRight={
           <>
-            <span className="status-text">{busy ?? (status || (doc.macrosEnabled ? "Ready · macros on" : "Ready"))}</span>
-            <span className="spacer" />
             {stats && (
               <span className="stats">
-                {stats.nums > 0 && <>Average: {fmtNum(stats.avg)}&nbsp;&nbsp;</>}Count: {stats.count}{stats.nums > 0 && <>&nbsp;&nbsp;Sum: {fmtNum(stats.sum)}</>}
+                {stats.nums > 0 && <>Average: {fmtNum(stats.avg)}</>}<span>Count: {stats.count}</span>{stats.nums > 0 && <span>Sum: {fmtNum(stats.sum)}</span>}
               </span>
             )}
-            <span className="zoom">
-              <button onClick={() => setZoom(zoom * 100 - 10)} aria-label="Zoom out">−</button>
-              <input type="range" min={25} max={400} value={Math.round(zoom * 100)} onChange={(e) => setZoom(Number(e.target.value))} aria-label="Zoom" />
-              <button onClick={() => setZoom(zoom * 100 + 10)} aria-label="Zoom in">+</button>
-              <span className="zoom-pct">{Math.round(zoom * 100)}%</span>
+            <span className="viewbtns">
+              <button className="on" title="Normal" aria-label="Normal view">{I("normalView", 16)}</button>
+              <button title="Page Layout (not available yet)" aria-label="Page Layout view" disabled>{I("pageLayoutView", 16)}</button>
+              <button title="Page Break Preview (not available yet)" aria-label="Page Break Preview" disabled>{I("pageBreakView", 16)}</button>
             </span>
           </>
         }
+        zoom={{ value: zoomPct / 100, onChange: (v) => setZoom(v * 100), min: 0.1, max: 4 }}
       >
         <div className="sheet-area">
           {macroBanner}
@@ -1130,6 +1715,9 @@ export function App() {
           {sheetTabs}
         </div>
       </AppShell>
+      {findOpen !== null && <FindDialog api={findApi} replace={findOpen} onClose={() => { setFindOpen(null); grid.current?.focus(); }} />}
+      {backstage && <Backstage appName="Sheets" pages={backstagePages} initial={backstage} onClose={() => setBackstage(null)} />}
+      {ctx && <DropMenu anchor={ctx.anchor} items={ctx.items} onClose={() => setCtx(null)} />}
       {dialog}
     </div>
   );
@@ -1182,34 +1770,32 @@ function FunctionPicker({ onPick, onClose }: { onPick(name: string): void; onClo
   );
 }
 
-function FileDialog({ items, onClose }: { items: PhoneMenuItem[]; onClose(): void }) {
-  return (
-    <Dialog title="File" onClose={onClose} actions={[{ label: "Close", onClick: onClose }]}>
-      <div className="file-list">
-        {items.map((m) => (
-          <button key={m.label} className="os-btn file-item" onClick={() => { onClose(); m.onClick(); }}>
-            <span>{m.icon}</span> {m.label}
-          </button>
-        ))}
-      </div>
-    </Dialog>
-  );
+const RECENT_KEY = "sheets.recent";
+interface RecentFile { name: string; path: string; at: number }
+function recentFiles(): RecentFile[] {
+  try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as RecentFile[]; } catch { return []; }
+}
+function rememberRecent(name: string, path: string) {
+  const list = [{ name, path, at: Date.now() }, ...recentFiles().filter((r) => r.path !== path)].slice(0, 15);
+  localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+}
+function forgetRecent(path: string) {
+  localStorage.setItem(RECENT_KEY, JSON.stringify(recentFiles().filter((r) => r.path !== path)));
 }
 
-function ColorPick({ label, icon, onPick }: { label: string; icon: ReactNode; onPick(hex: string | null): void }) {
-  const [open, setOpen] = useState(false);
+function RecentList({ onOpen }: { onOpen(path: string): void }) {
+  const list = recentFiles();
+  if (!list.length) return <div className="muted">Workbooks you open or save will show up here.</div>;
   return (
-    <span className="colorpick">
-      <RibbonButton iconOnly icon={icon} label={label} onClick={() => setOpen((o) => !o)} />
-      {open && (
-        <div className="colorpop" onMouseLeave={() => setOpen(false)}>
-          <button className="os-btn" onClick={() => { setOpen(false); onPick(null); }}>No colour</button>
-          <div className="swatches">
-            {SWATCHES.map((c) => <button key={c} className="swatch" style={{ background: `#${c}` }} onMouseDown={(e) => e.preventDefault()} onClick={() => { setOpen(false); onPick(c); }} aria-label={c} />)}
-          </div>
-        </div>
-      )}
-    </span>
+    <div className="ox-bs-list">
+      {list.map((r) => (
+        <button key={r.path} className="ox-bs-row" onClick={() => onOpen(r.path)} title={r.path}>
+          {I("sheet", 28)}
+          <span>{r.name}<small>{r.path.replace(/[\\/][^\\/]*$/, "")}</small></span>
+          <span className="ox-bs-date">{new Date(r.at).toLocaleDateString()}</span>
+        </button>
+      ))}
+    </div>
   );
 }
 
