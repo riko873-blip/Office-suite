@@ -18,6 +18,10 @@ const CT_SHEET = "application/vnd.openxmlformats-officedocument.spreadsheetml.wo
 const CT_SST = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml";
 const CT_STYLES = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
 const CT_DRAWING = "application/vnd.openxmlformats-officedocument.drawing+xml";
+const REL_COMMENTS = REL_BASE + "comments";
+const REL_VML = REL_BASE + "vmlDrawing";
+const CT_COMMENTS = "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml";
+const CT_VML = "application/vnd.openxmlformats-officedocument.vmlDrawing";
 const CT_MAIN_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
 const CT_MAIN_XLSM = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
 const CT_VBA = "application/vnd.ms-office.vbaProject";
@@ -183,7 +187,7 @@ function validationXml(v: DataValidation): string {
   return `<dataValidation ${a}>${v.formula1 !== undefined ? `<formula1>${esc(v.formula1)}</formula1>` : ""}${v.formula2 !== undefined ? `<formula2>${esc(v.formula2)}</formula2>` : ""}</dataValidation>`;
 }
 
-function sheetXml(ws: Worksheet, index: number, active: boolean, sst: SharedStrings, drawingRelId?: string): string {
+function sheetXml(ws: Worksheet, index: number, active: boolean, sst: SharedStrings, drawingRelId?: string, vmlRelId?: string): string {
   const parts = new Map<string, string>(ws.preserved);
   // sheetPr
   const prAttrs = ws.codeName ? ` codeName="${ea(ws.codeName)}"` : "";
@@ -259,10 +263,41 @@ function sheetXml(ws: Worksheet, index: number, active: boolean, sst: SharedStri
   parts.set("pageSetup", psa ? `<pageSetup ${psa}/>` : "");
   parts.set("headerFooter", ps.header || ps.footer ? `<headerFooter>${ps.header ? `<oddHeader>${esc(ps.header)}</oddHeader>` : ""}${ps.footer ? `<oddFooter>${esc(ps.footer)}</oddFooter>` : ""}</headerFooter>` : "");
   if (drawingRelId) parts.set("drawing", `<drawing r:id="${drawingRelId}"/>`);
+  if (vmlRelId) parts.set("legacyDrawing", `<legacyDrawing r:id="${vmlRelId}"/>`);
   void index;
   const body = ORDER.map((k) => parts.get(k) ?? "").join("");
   return DECL + `<worksheet xmlns="${NS_MAIN}" xmlns:r="${NS_R}">${body}</worksheet>`;
 }
+
+// ---- notes (comments + their VML boxes) ----------------------------------------
+
+function commentsXml(ws: Worksheet): string {
+  const authors: string[] = [];
+  const aid = (a: string) => { let i = authors.indexOf(a); if (i < 0) { i = authors.length; authors.push(a); } return i; };
+  const list = [...ws.notes].sort((a, b) => a[0] - b[0]).map(([k, n]) => {
+    const author = n.author ?? "";
+    const runs = (author ? `<r><rPr><b/><sz val="9"/><rFont val="Tahoma"/></rPr><t xml:space="preserve">${xe(author)}:\n</t></r>` : "") +
+      `<r><rPr><sz val="9"/><rFont val="Tahoma"/></rPr><t xml:space="preserve">${xe(n.text)}</t></r>`;
+    return `<comment ref="${formatCell(keyRow(k), keyCol(k))}" authorId="${aid(author)}"><text>${runs}</text></comment>`;
+  });
+  if (!authors.length) authors.push("");
+  return DECL + `<comments xmlns="${NS_MAIN}"><authors>${authors.map((a) => `<author>${xe(a)}</author>`).join("")}</authors><commentList>${list.join("")}</commentList></comments>`;
+}
+
+function vmlXml(ws: Worksheet): string {
+  const shapes = [...ws.notes.keys()].map((k, i) => {
+    const r = keyRow(k) - 1, c = keyCol(k) - 1;
+    return `<v:shape id="_x0000_s${1025 + i}" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:${i + 1};visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto">` +
+      `<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>` +
+      `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${c + 1}, 15, ${r}, 2, ${c + 3}, 15, ${r + 4}, 16</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>${r}</x:Row><x:Column>${c}</x:Column></x:ClientData></v:shape>`;
+  });
+  return `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">` +
+    `<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>` +
+    `<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>` +
+    shapes.join("") + `</xml>`;
+}
+
+const xe = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 // ---- drawings (shapes and buttons) ----------------------------------------------
 
@@ -336,7 +371,7 @@ export function writeXlsx(wb: Workbook, opts: WriteOptions = {}): Uint8Array {
     if (r.type === REL_WORKSHEET) {
       for (const sr of pkg.getRels(target)) {
         const t = pkg.resolveTarget(target, sr.target);
-        if (!sr.external && sr.type === REL_DRAWING && !keepTargets.has(t)) pkg.delete(t);
+        if (!sr.external && (sr.type === REL_DRAWING || sr.type === REL_COMMENTS || sr.type === REL_VML) && !keepTargets.has(t)) { pkg.delete(t); pkg.delete(t.replace(/([^/]+)$/, "_rels/$1.rels")); }
       }
       pkg.delete(target);
       pkg.delete(target.replace(/([^/]+)$/, "_rels/$1.rels"));
@@ -375,7 +410,22 @@ export function writeXlsx(wb: Workbook, opts: WriteOptions = {}): Uint8Array {
       drawingRelId = `rId${k}`;
       sheetRels.push({ id: drawingRelId, type: REL_DRAWING, target: relative(path, dPath), external: false });
     }
-    pkg.setText(path, sheetXml(ws, i, i === wb.activeSheet, sst, drawingRelId));
+    let vmlRelId: string | undefined;
+    if (ws.notes.size) {
+      const n = i + 1;
+      const cPath = `${dir}comments${n}.xml`, vPath = `${dir}drawings/vmlDrawing${n}.vml`;
+      pkg.setText(cPath, commentsXml(ws));
+      pkg.setOverride(cPath, CT_COMMENTS);
+      pkg.setText(vPath, vmlXml(ws));
+      pkg.ensureDefault("vml", CT_VML);
+      const ids = new Set(sheetRels.map((r) => r.id));
+      let k = 1;
+      const next = () => { while (ids.has(`rId${k}`)) k++; ids.add(`rId${k}`); return `rId${k}`; };
+      vmlRelId = next();
+      sheetRels.push({ id: vmlRelId, type: REL_VML, target: relative(path, vPath), external: false });
+      sheetRels.push({ id: next(), type: REL_COMMENTS, target: relative(path, cPath), external: false });
+    }
+    pkg.setText(path, sheetXml(ws, i, i === wb.activeSheet, sst, drawingRelId, vmlRelId));
     pkg.setOverride(path, CT_SHEET);
     if (sheetRels.length) {
       const relsPath = path.replace(/([^/]+)$/, "_rels/$1.rels");

@@ -358,6 +358,23 @@ function readSheet(pkg: OpcPackage, path: string, ws: Worksheet, sst: string[], 
   }
   // Keep everything we don't model.
   const rels = pkg.getRels(path);
+  // Notes (comments part).
+  for (const r of rels) {
+    if (r.external || !r.type.endsWith("/comments")) continue;
+    const cdoc = pkg.getXml(pkg.resolveTarget(path, r.target));
+    if (!cdoc) continue;
+    const authors = kids(kid(cdoc.documentElement, "authors") ?? cdoc.documentElement, "author").map((a) => a.textContent ?? "");
+    const list = kid(cdoc.documentElement, "commentList");
+    for (const c of list ? kids(list, "comment") : []) {
+      const ref = parseRange(attr(c, "ref") ?? "");
+      if (!ref) continue;
+      const author = authors[Number(attr(c, "authorId") ?? 0)];
+      let text = textOf(kid(c, "text"));
+      // Excel starts the text with a bold "Author:" line; keep only the note itself.
+      if (author && text.startsWith(author + ":")) text = text.slice(author.length + 1).replace(/^\r?\n/, "");
+      ws.notes.set(cellKey(ref.r1, ref.c1), { text, author: author || undefined });
+    }
+  }
   for (const el of kids(root)) {
     if (MODELED.has(el.localName)) continue;
     ws.preserved.set(el.localName, (ws.preserved.get(el.localName) ?? "") + serializeXml(el));
