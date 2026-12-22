@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AppShell, Ribbon, RibbonGroup, RibbonButton, RibbonStack, RibbonRow, DropMenu, ColorGrid, Icon, Dialog, type MenuEntry, type CommandDef, openFile, saveFile, readPath, isTauri, baseName,
-  useIsPhone, PhoneShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconRow, PhoneIconBtn, PhoneGrid,
+  ShortcutsDialog, useIsPhone, PhoneShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconRow, PhoneIconBtn, PhoneGrid,
 } from "@office/ui";
 import { PptxEditor, type PptxAsyncEditorApi, type PptxCommandArgs, type PptxCommandId, type PptxCommandState, type PptxCommandStore } from "@betteroffice/pptx-react";
-import type { DeckSnapshot } from "@betteroffice/pptx";
+import type { DeckSnapshot, PptxEditStep } from "@betteroffice/pptx";
 import { PptxDocument } from "./model/presentation";
 import * as edit from "./model/edit";
 import { blankPresentation } from "./model/template";
 import { createBridge, transformBytes, toBase64, type EngineView } from "./engine/bridge";
+import { SLIDES_SHORTCUTS, slideShowDialog, slideShowKey, nextCase } from "./shortcuts";
 
 const PPTX_FILTERS = [{ name: "PowerPoint Presentation", extensions: ["pptx", "pptm"] }];
 const IMAGE_FILTERS = [{ name: "Pictures", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp"] }];
@@ -21,6 +23,7 @@ const SHAPES: [string, string, string][] = [
 const PALETTE = ["#000000", "#FFFFFF", "#7F7F7F", "#C00000", "#FF0000", "#FFC000", "#FFFF00", "#92D050", "#00B050", "#00B0F0", "#0070C0", "#002060", "#7030A0", "#C2541D"];
 const EMU_IN = 914400;
 const ALIGN = { l: ["⯇≡", "Align Left"], ctr: ["≡", "Center"], r: ["≡⯈", "Align Right"], just: ["☰", "Justify"] } as const;
+const ALIGN_KEY = { l: "L", ctr: "E", r: "R", just: "J" } as const;
 const ALIGN_ICON = { l: "alignLeft", ctr: "alignCenter", r: "alignRight", just: "justify" } as const;
 
 interface FileState {
@@ -155,7 +158,7 @@ export function App() {
     if (!url) return;
     void fetch(url).then(async (r) => openBytes(new Uint8Array(await r.arrayBuffer()), { name: url.split("/").pop()! }, Number(q.get("slide") || 1)));
   }, [openBytes]);
-  if (import.meta.env.DEV) (window as any).__slides = { api, view, deck };
+  if (import.meta.env.DEV) (window as any).__slides = { api, view, deck, bridge };
 
   // Warn before closing with unsaved changes.
   const dirtyRef = useRef(dirty);
@@ -328,30 +331,340 @@ export function App() {
     cmd.run("slideshow", null);
   };
 
+  // ---- PowerPoint shortcuts the engine doesn't have ----------------------------
+
+  type Handle = Awaited<ReturnType<PptxAsyncEditorApi["handleAsync"]>>;
+  const storyOf = (sid: string) => `story:${sid}:0`;
+
+  const select = async (slideId: string, shape: string, text?: { storyId: string; anchor: number; focus: number }) => {
+    const ctx = bridge.context();
+    if (!ctx) return false;
+    const v = await ctx.read.version();
+    if (!v.ok) return false;
+    const r = text
+      ? await ctx.navigation.selectText({ slideId, shapeId: shape, ...text }, { expectVersion: v.version, focus: true })
+      : await ctx.navigation.selectShape({ slideId, shapeId: shape }, { expectVersion: v.version, focus: true });
+    return r.ok;
+  };
+
+  /** Plain text of a story with one "\n" per paragraph break, matching the engine's offsets. */
+  const storyText = (story: { paragraphs: { runs: { text: string }[] }[] }) => story.paragraphs.map((p) => p.runs.map((r) => r.text).join("")).join("\n");
+
+  /** The text range the shortcut acts on: the selected text, or all of a selected object's text. */
+  const textRange = async (h: Handle) => {
+    if (!target || !("shapeId" in target) || !view?.slideId) return null;
+    const storyId = target.kind === "text" ? target.storyId : storyOf(target.shapeId);
+    let story;
+    try {
+      story = await h.story(storyId);
+    } catch {
+      return null;
+    }
+    let start = 0, end = storyText(story).length;
+    if (target.kind === "text") {
+      start = Math.min(target.anchor, target.focus);
+      end = Math.max(target.anchor, target.focus);
+      if (start === end) {
+        // A caret alone acts on the word around it, as PowerPoint does.
+        const t = storyText(story);
+        while (start > 0 && /[\p{L}\p{N}']/u.test(t[start - 1])) start--;
+        while (end < t.length && /[\p{L}\p{N}']/u.test(t[end])) end++;
+        if (start === end) return null;
+      }
+    }
+    return { slideId: view.slideId, shapeId: target.shapeId, storyId, start, end, story, editing: target.kind === "text" };
+  };
+
+  const baselineToggle = (pct: number) =>
+    void withHandle(pct > 0 ? "Superscript" : "Subscript", async (h) => {
+      const r = await textRange(h);
+      if (!r) return;
+      // Off when the text already has this baseline, else on.
+      let pos = 0, current = 0;
+      for (const p of r.story.paragraphs) {
+        for (const run of p.runs) {
+          if (pos <= r.start && r.start < pos + Math.max(1, run.text.length)) current = run.style.baselinePct ?? 0;
+          pos += run.text.length;
+        }
+        pos += 1;
+      }
+      const v = await h.version();
+      const res = await h.applyEdits({ expectVersion: v, steps: [{ op: "formatText", target: { kind: "range", slideId: r.slideId, shapeId: r.shapeId, storyId: r.storyId, start: r.start, end: r.end }, patch: { baselinePct: current === pct ? 0 : pct } }] });
+      if (!res.ok) throw new Error(res.failure?.message ?? "the text changed");
+    });
+
+  const changeCase = () =>
+    void withHandle("Change case", async (h) => {
+      const r = await textRange(h);
+      if (!r) return;
+      const text = storyText(r.story);
+      const next = nextCase(text.slice(r.start, r.end));
+      const v = await h.version();
+      // One replace per paragraph, since a replacement stays inside one paragraph.
+      const steps: PptxEditStep[] = [];
+      let off = 0;
+      for (const para of text.split("\n")) {
+        const s = Math.max(off, r.start), e = Math.min(off + para.length, r.end);
+        if (e > s) steps.push({ op: "replaceText", target: { kind: "range", slideId: r.slideId, shapeId: r.shapeId, storyId: r.storyId, start: s, end: e }, text: next.slice(s - r.start, e - r.start) });
+        off += para.length + 1;
+      }
+      const res = await h.applyEdits({ expectVersion: v, steps: steps.reverse() });
+      if (!res.ok) throw new Error(res.failure?.message ?? "the text changed");
+      if (r.editing) await select(r.slideId, r.shapeId, { storyId: r.storyId, anchor: r.start, focus: r.end });
+    });
+
+  /** Arrow keys nudge the selected object; Ctrl+arrow by a small step. */
+  const nudge = (dx: number, dy: number) =>
+    void withHandle("Move", async (h, slideId) => {
+      if (target?.kind !== "shape") return;
+      const snap = await h.snapshot();
+      const sh = snap.slides.find((s) => s.id === slideId)?.shapes.find((x) => x.id === target.shapeId);
+      if (!sh) return;
+      const g = geometryOf(sh);
+      const v = await h.version();
+      const rect = { x: Math.max(-g.width, g.x + dx), y: Math.max(-g.height, g.y + dy), width: g.width, height: g.height };
+      await h.applyEdits({ expectVersion: v, steps: [{ op: "setShapeRect", target: { slideId, shapeId: sh.id }, rect }] });
+      await select(slideId, sh.id); // keep the object (not its text) selected for the next nudge
+    });
+
+  /** Tab and Shift+Tab walk through the objects on the slide. */
+  const cycleShapes = async (dir: 1 | -1) => {
+    if (!api || !view?.slideId) return;
+    const h = await api.handleAsync();
+    const snap = await h.snapshot();
+    const shapes = (snap.slides.find((s) => s.id === view.slideId)?.shapes ?? []).filter((x) => !x.hidden);
+    if (!shapes.length) return;
+    const i = shapes.findIndex((x) => target && "shapeId" in target && x.id === target.shapeId);
+    const next = i < 0 ? (dir > 0 ? 0 : shapes.length - 1) : (i + dir + shapes.length) % shapes.length;
+    await select(view.slideId, shapes[next].id);
+  };
+
+  /** Enter selects all of an object's text, F2 puts the caret at its end. */
+  const editText = async (all: boolean) => {
+    if (!api || target?.kind !== "shape" || !view?.slideId) return;
+    const h = await api.handleAsync();
+    try {
+      const len = storyText(await h.story(storyOf(target.shapeId))).length;
+      await select(view.slideId, target.shapeId, { storyId: storyOf(target.shapeId), anchor: all ? 0 : len, focus: len });
+    } catch {
+      /* pictures and lines have no text */
+    }
+  };
+
+  /** Ctrl+D: duplicate the selected object, or the slide when nothing is selected. */
+  const duplicate = async () => {
+    if (!api) return;
+    if (!shapeId || !view?.slideId) return cmd.run("duplicateSlide", null);
+    const slideId = view.slideId;
+    await withHandle("Duplicate", async (h) => {
+      const snap = await h.snapshot();
+      const sh = snap.slides.find((s) => s.id === slideId)?.shapes.find((x) => x.id === shapeId);
+      if (!sh) return;
+      const off = 0.25 * EMU_IN;
+      const g = geometryOf(sh);
+      const rect = { x: g.x + off, y: g.y + off, width: g.width, height: g.height };
+      let id: string | undefined;
+      if (sh.kind === "picture" && sh.mediaPartPath) {
+        const bytes: Uint8Array = await h.mediaBytes(sh.mediaPartPath);
+        const ext = sh.mediaPartPath.split(".").pop()!.toLowerCase();
+        id = (await h.addPicture(slideId, { name: sh.name, rect, contentType: IMAGE_TYPES[ext] ?? "image/png", mediaBase64: toBase64(bytes) })).shapeId;
+      } else if (sh.kind === "shape") {
+        let paragraphs: { runs: { text: string; style: object }[]; alignment: string | null }[] = [];
+        try {
+          paragraphs = (await h.story(storyOf(sh.id))).paragraphs;
+        } catch {
+          /* no text */
+        }
+        const text = storyText({ paragraphs });
+        id = sh.textBox || sh.placeholder
+          ? (await h.addTextBox(slideId, { name: sh.name, rect, text: text || " ", style: {} })).shapeId
+          : (await h.addShape(slideId, { name: sh.name, geometry: sh.geometry, rect, fill: sh.resolvedFillColor ?? undefined, ...(text ? { text } : {}) })).shapeId;
+        if (id && text) {
+          try {
+            const draft = paragraphs.map((p) => ({ alignment: p.alignment, runs: p.runs.map((r) => ({ text: r.text, style: clean(r.style) })) }));
+            await h.setStoryParagraphs(storyOf(id), draft as never);
+          } catch {
+            /* keep the plain text */
+          }
+        }
+        if (id && sh.resolvedOutlineColor) await h.setShapeStroke(slideId, id, { color: sh.resolvedOutlineColor, widthPt: (sh.outline as { widthPt?: number } | null)?.widthPt ?? 1 }).catch(() => {});
+      } else {
+        throw new Error("only shapes, text boxes and pictures can be duplicated so far");
+      }
+      if (id) await selectNew(id);
+    });
+  };
+
+  // ---- find and replace -------------------------------------------------------
+
+  const [finder, setFinder] = useState<FinderState | null>(null);
+  const lastFind = useRef({ text: "", matchCase: false });
+
+  const findNext = async (text: string, matchCase: boolean): Promise<boolean> => {
+    if (!api || !text) return false;
+    lastFind.current = { text, matchCase };
+    const h = await api.handleAsync();
+    const hits = await h.searchText(text, { caseSensitive: matchCase });
+    if (!hits.length) {
+      setFinder((f) => f && { ...f, note: `Slides couldn't find "${text}".` });
+      return false;
+    }
+    const slideIdx = slideNo - 1;
+    const at = target?.kind === "text" ? { story: target.storyId, pos: Math.min(target.anchor, target.focus) } : null;
+    let i = at ? hits.findIndex((m) => m.storyId === at.story && m.start === at.pos) : -1;
+    i = i >= 0 ? (i + 1) % hits.length : Math.max(0, hits.findIndex((m) => m.slideIndex >= slideIdx));
+    const m = hits[i];
+    if (m.slideIndex !== slideIdx) {
+      await api.goToSlide(m.slideIndex + 1);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    await select(m.slideId, m.shapeId, { storyId: m.storyId, anchor: m.start, focus: m.end });
+    setFinder((f) => f && { ...f, note: hits.length === 1 ? "1 match" : `Match ${i + 1} of ${hits.length}` });
+    return true;
+  };
+
+  const replaceOne = async (text: string, by: string, matchCase: boolean) => {
+    if (!api) return;
+    const h = await api.handleAsync();
+    if (target?.kind === "text" && view?.slideId) {
+      const start = Math.min(target.anchor, target.focus), end = Math.max(target.anchor, target.focus);
+      const hits = await h.searchText(text, { caseSensitive: matchCase });
+      if (hits.some((m) => m.storyId === target.storyId && m.start === start && m.end === end)) {
+        const v = await h.version();
+        const res = await h.applyEdits({ expectVersion: v, steps: [{ op: "replaceText", target: { kind: "range", slideId: view.slideId, shapeId: target.shapeId, storyId: target.storyId, start, end }, text: by }] });
+        if (res.ok) {
+          setDirty(true);
+          await select(view.slideId, target.shapeId, { storyId: target.storyId, anchor: start + by.length, focus: start + by.length });
+        }
+      }
+    }
+    await findNext(text, matchCase);
+  };
+
+  const replaceAll = async (text: string, by: string, matchCase: boolean) => {
+    if (!api || !text) return;
+    const h = await api.handleAsync();
+    const hits = await h.searchText(text, { caseSensitive: matchCase });
+    if (!hits.length) return setFinder((f) => f && { ...f, note: `Slides couldn't find "${text}".` });
+    const v = await h.version();
+    const steps: PptxEditStep[] = [...hits]
+      .sort((a, b) => (a.storyId === b.storyId ? b.start - a.start : a.storyId < b.storyId ? -1 : 1))
+      .map((m) => ({ op: "replaceText", target: { kind: "range", slideId: m.slideId, shapeId: m.shapeId, storyId: m.storyId, start: m.start, end: m.end }, text: by }));
+    const res = await h.applyEdits({ expectVersion: v, steps });
+    if (!res.ok) return setFinder((f) => f && { ...f, note: "Couldn't replace: the slides changed. Try again." });
+    api.refresh?.();
+    setDirty(true);
+    setFinder((f) => f && { ...f, note: `Replaced ${hits.length} ${hits.length === 1 ? "match" : "matches"}.` });
+  };
+
+  // ---- print (Ctrl+P): every slide as a page; "Microsoft Print to PDF" makes a PDF ----
+
+  const [printPages, setPrintPages] = useState<string[] | null>(null);
+  const print = async () => {
+    if (!api || !deck) return;
+    setBusy(true);
+    try {
+      const urls: string[] = [];
+      for (const s of deck.slides) {
+        if (s.hidden ?? (!!s.sourcePartPath && hiddenParts.has(s.sourcePartPath.replace(/^\//, "")))) continue;
+        const png = await (await api.handleAsync()).renderPng({ slide: s.id }, { scale: 2 });
+        urls.push(URL.createObjectURL(new Blob([png as BlobPart], { type: "image/png" })));
+      }
+      setPrintPages(urls);
+      await new Promise((r) => setTimeout(r, 300));
+      window.print();
+    } catch (e) {
+      setError(`Couldn't print: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+      setTimeout(() => setPrintPages((p) => (p?.forEach((u) => URL.revokeObjectURL(u)), null)), 1000);
+    }
+  };
+
+  const closeWindow = () => {
+    if (!isTauri()) return;
+    void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().close());
+  };
+
+  const [helpOpen, setHelpOpen] = useState(false);
+
   // ---- keyboard: app-level shortcuts, ahead of the editor --------------------
 
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyRef.current = (e: KeyboardEvent) => {
+    if (slideShowKey(e)) return;
+    if (slideShowDialog()) return; // the engine handles the rest of the slide show keys
     if (confirm) return;
     const ctrl = e.ctrlKey || e.metaKey;
+    const shift = e.shiftKey;
     const k = e.key.toLowerCase();
+    const code = e.code;
     const stop = () => {
       e.preventDefault();
       e.stopPropagation();
     };
-    if (ctrl && k === "s") { stop(); void save(e.shiftKey); return; }
+    // The webview's own Ctrl+R (reload), Ctrl+J (downloads) and Ctrl+G must never fire inside the app.
+    if (ctrl && !e.altKey && (k === "r" || k === "j" || k === "g")) e.preventDefault();
+    // Files and windows: always available.
+    if (ctrl && !e.altKey && k === "s") { stop(); void save(shift); return; }
     if (ctrl && k === "o") { stop(); open(); return; }
     if (ctrl && k === "n") { stop(); newPresentation(); return; }
     if (e.key === "F12") { stop(); void save(true); return; }
-    if (e.key === "F5" && api) { stop(); void present(!e.shiftKey); return; }
-    if (ctrl && k === "m" && api) { stop(); cmd.run("insertSlide", {}); return; }
+    if (ctrl && !shift && k === "p") { stop(); void print(); return; }
+    if ((ctrl && k === "w") || (ctrl && e.key === "F4")) { stop(); closeWindow(); return; }
+    if (e.key === "F1" && !ctrl) { stop(); setHelpOpen(true); return; }
+    if (ctrl && !shift && (k === "f" || k === "h")) {
+      stop();
+      if (api) setFinder((f) => ({ replace: k === "h" || !!f?.replace && k !== "f", text: f?.text ?? lastFind.current.text, with: f?.with ?? "", matchCase: f?.matchCase ?? lastFind.current.matchCase }));
+      setTimeout(() => document.querySelector<HTMLInputElement>(".sl-find input")?.select(), 30);
+      return;
+    }
+    if ((e.key === "F3" && !shift) || (e.key === "F4" && shift && !ctrl)) { stop(); if (lastFind.current.text) void findNext(lastFind.current.text, lastFind.current.matchCase); return; }
+    if (!api) return;
+    if (e.key === "F5" && !ctrl) { stop(); void present(!shift); return; }
+    if (ctrl && k === "m") { stop(); cmd.run("insertSlide", {}); return; }
+
+    // Editing keys: only while the slide (not a box of ours, a menu or a dialog) has the keyboard.
+    const t = e.target as HTMLElement;
+    const inEngine = !!t.closest?.(".sl-engine");
+    const typingElsewhere = !inEngine && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+    if (typingElsewhere || menu || notesOpen || helpOpen || document.querySelector(".os-menu, .os-dialog-backdrop")) return;
+    const onSlide = inEngine || t === document.body;
+    const editing = target?.kind === "text";
+
+    if (ctrl && !e.altKey) {
+      const align = ({ l: "l", e: "ctr", r: "r", j: "just" } as const)[k as "l" | "e" | "r" | "j"];
+      if (align && !shift) { stop(); if (cmd.on("alignment")) cmd.run("alignment", { value: align }); return; }
+      if (code === "BracketRight" || (shift && code === "Period")) { stop(); if (cmd.on("fontSizeStep")) cmd.run("fontSizeStep", { direction: "increase" }); return; }
+      if (code === "BracketLeft" || (shift && code === "Comma")) { stop(); if (cmd.on("fontSizeStep")) cmd.run("fontSizeStep", { direction: "decrease" }); return; }
+      if (code === "Equal" || code === "NumpadAdd") { stop(); baselineToggle(shift ? 30 : -25); return; }
+      if (shift && k === "f") { stop(); document.querySelector<HTMLSelectElement>("[data-box=font]")?.focus(); return; }
+      if (shift && k === "p") { stop(); document.querySelector<HTMLSelectElement>("[data-box=size]")?.focus(); return; }
+      if (k === "d" && !shift) { stop(); void duplicate(); return; }
+      if (shift && (e.key === "ArrowUp" || e.key === "ArrowDown") && !editing) { stop(); moveSlide(e.key === "ArrowUp" ? -1 : 1); return; }
+    }
+    if (e.key === "F3" && shift) { stop(); changeCase(); return; }
+    if (!onSlide || ctrl && !e.key.startsWith("Arrow")) return;
+
+    if (e.key === "Escape") {
+      if (editing && view?.slideId) { stop(); void select(view.slideId, target.shapeId); }
+      else if (target?.kind === "shape") { stop(); api.clearSelection(); }
+      return;
+    }
+    if (editing) return; // the rest are typing keys inside a text box
+    if (e.key === "Tab") { stop(); void cycleShapes(shift ? -1 : 1); return; }
+    if (target?.kind === "shape") {
+      if (e.key === "Enter" || e.key === "F2") { stop(); void editText(e.key === "Enter"); return; }
+      const step = ctrl ? 12700 : 76200; // 1 point, or PowerPoint's 1/12 inch grid step
+      const d = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, [number, number]>)[e.key];
+      if (d) { stop(); nudge(d[0], d[1]); return; }
+    }
   };
   useEffect(() => {
     const h = (e: KeyboardEvent) => keyRef.current(e);
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
   }, []);
-
   // ---- shared pieces ----------------------------------------------------------
 
   const fontState = cmd.state("fontFamily");
@@ -362,7 +675,7 @@ export function App() {
   const shapeOn = cmd.on("shapeFill");
 
   const fontSelect = (className: string, style?: React.CSSProperties) => (
-    <select className={className} style={style} disabled={!cmd.on("fontFamily")} value={fontState.value ?? ""} onChange={(e) => cmd.run("fontFamily", { family: e.target.value })}>
+    <select className={className} style={style} data-box="font" title="Font (Ctrl+Shift+F)" disabled={!cmd.on("fontFamily")} value={fontState.value ?? ""} onChange={(e) => cmd.run("fontFamily", { family: e.target.value })}>
       {fontState.value == null && <option value="">(mixed)</option>}
       {(fontState.options ?? []).map((o) => (
         <option key={o.label} value={o.args.family}>{o.label}</option>
@@ -371,7 +684,7 @@ export function App() {
     </select>
   );
   const sizeSelect = (className: string, style?: React.CSSProperties) => (
-    <select className={className} style={style} disabled={!cmd.on("fontSize")} value={sizeState.value ?? ""} onChange={(e) => cmd.run("fontSize", { points: Number(e.target.value) })}>
+    <select className={className} style={style} data-box="size" title="Font Size (Ctrl+Shift+P)" disabled={!cmd.on("fontSize")} value={sizeState.value ?? ""} onChange={(e) => cmd.run("fontSize", { points: Number(e.target.value) })}>
       {sizeState.value == null && <option value="">–</option>}
       {[...new Set([...(sizeState.options ?? []).map((o) => o.args.points), ...(sizeState.value != null ? [sizeState.value] : [])])].sort((a, b) => a - b).map((s) => (
         <option key={s} value={s}>{s}</option>
@@ -438,24 +751,31 @@ export function App() {
     { label: "New presentation", icon: "new", run: newPresentation },
     { label: "Open", icon: "open", keywords: "file", run: open },
   ] : [
-    { label: "New Slide", icon: "newSlide", keywords: "add insert", run: () => cmd.run("insertSlide", {}) },
-    { label: "Duplicate Slide", icon: "duplicate", keywords: "copy", run: () => cmd.run("duplicateSlide", null) },
+    { label: "New Slide", shortcut: "Ctrl+M", icon: "newSlide", keywords: "add insert", run: () => cmd.run("insertSlide", {}) },
+    { label: "Duplicate Slide", shortcut: "Ctrl+D", icon: "duplicate", keywords: "copy", run: () => cmd.run("duplicateSlide", null) },
     { label: "Delete Slide", icon: "delete", keywords: "remove", run: () => cmd.run("deleteSlide", null) },
     { label: curHidden ? "Unhide Slide" : "Hide Slide", icon: "hideSlide", run: toggleHidden },
     { label: "Insert Picture", icon: "picture", keywords: "image photo", run: () => void insertPicture() },
     { label: "Insert Table", icon: "table", keywords: "grid", run: () => insertTable(3, 3) },
     { label: "Insert Text Box", icon: "textBox", keywords: "text", run: () => void insertTextBox() },
     ...SHAPES.map(([prst, label]) => ({ label: `Insert ${label}`, icon: "shapes", keywords: "shape", run: () => insertShape(prst) })),
-    { label: "Start Slide Show From Beginning", icon: "present", keywords: "present play", run: () => void present(true) },
-    { label: "Start Slide Show From Current Slide", icon: "presentCurrent", keywords: "present play", run: () => void present(false) },
+    { label: "Start Slide Show From Beginning", shortcut: "F5", icon: "present", keywords: "present play", run: () => void present(true) },
+    { label: "Start Slide Show From Current Slide", shortcut: "Shift+F5", icon: "presentCurrent", keywords: "present play", run: () => void present(false) },
     { label: "Speaker Notes", icon: "notes", keywords: "show hide", run: () => setShowNotes((n) => !n) },
     { label: "Fit to Window", icon: "fit", keywords: "zoom", run: () => cmd.run("zoom", { scale: "fit" }) },
-    { label: "Save", icon: "save", run: () => void save() },
-    { label: "Save As", icon: "saveAs", run: () => void save(true) },
-    { label: "Open", icon: "open", run: open },
-    { label: "New presentation", icon: "new", run: newPresentation },
-    { label: "Undo", icon: "undo", run: () => cmd.run("undo", null) },
-    { label: "Redo", icon: "redo", run: () => cmd.run("redo", null) },
+    { label: "Save", shortcut: "Ctrl+S", icon: "save", run: () => void save() },
+    { label: "Save As", shortcut: "F12", icon: "saveAs", run: () => void save(true) },
+    { label: "Open", shortcut: "Ctrl+O", icon: "open", run: open },
+    { label: "Find", shortcut: "Ctrl+F", icon: "find", run: () => setFinder({ replace: false, text: lastFind.current.text, with: "", matchCase: lastFind.current.matchCase }) },
+    { label: "Replace", shortcut: "Ctrl+H", icon: "replace", run: () => setFinder({ replace: true, text: lastFind.current.text, with: "", matchCase: lastFind.current.matchCase }) },
+    { label: "Print", shortcut: "Ctrl+P", icon: "print", keywords: "pdf", run: () => void print() },
+    { label: "Change Case", shortcut: "Shift+F3", icon: "changeCase", keywords: "upper lower capitalize", run: changeCase },
+    { label: "Subscript", shortcut: "Ctrl+=", icon: "subscript", run: () => baselineToggle(-25) },
+    { label: "Superscript", shortcut: "Ctrl+Shift+=", icon: "superscript", run: () => baselineToggle(30) },
+    { label: "Keyboard Shortcuts", shortcut: "F1", icon: "keyboard", keywords: "help keys", run: () => setHelpOpen(true) },
+    { label: "New presentation", shortcut: "Ctrl+N", icon: "new", run: newPresentation },
+    { label: "Undo", shortcut: "Ctrl+Z", icon: "undo", run: () => cmd.run("undo", null) },
+    { label: "Redo", shortcut: "Ctrl+Y", icon: "redo", run: () => cmd.run("redo", null) },
     ...layoutOptions.filter((o) => o.args.layoutPartPath).map((o) => ({ label: `Layout: ${o.label}`, icon: "layout", keywords: "change slide layout", run: () => changeLayout(o.args.layoutPartPath!) })),
   ];
 
@@ -474,7 +794,7 @@ export function App() {
                 <RibbonStack>
                   <RibbonButton label="Cut" icon="cut" disabled={!cmd.on("cut")} onClick={() => cmd.run("cut", null)} title="Cut (Ctrl+X)" />
                   <RibbonButton label="Copy" icon="copy" disabled={!cmd.on("copy")} onClick={() => cmd.run("copy", null)} title="Copy (Ctrl+C)" />
-                  <RibbonButton label="Duplicate" icon="duplicate" disabled={!cmd.on("duplicateSlide")} onClick={() => cmd.run("duplicateSlide", null)} title="Duplicate slide" />
+                  <RibbonButton label="Duplicate" icon="duplicate" disabled={!cmd.on("duplicateSlide")} onClick={() => void duplicate()} title="Duplicate (Ctrl+D)" />
                 </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Slides">
@@ -492,12 +812,15 @@ export function App() {
                     {sizeSelect("os-select", { width: 56 })}
                     <RibbonButton label="Increase Font Size" icon="grow" iconOnly disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "increase" })} title="Increase Font Size (Ctrl+])" />
                     <RibbonButton label="Decrease Font Size" icon="shrink" iconOnly disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "decrease" })} title="Decrease Font Size (Ctrl+[)" />
+                    <RibbonButton label="Change Case" icon="changeCase" iconOnly disabled={!canShape} onClick={changeCase} title="Change Case (Shift+F3)" />
                   </RibbonRow>
                   <RibbonRow>
                     <RibbonButton label="Bold" icon="bold" iconOnly pressed={cmd.active("bold")} disabled={!textOn} onClick={() => cmd.run("bold", null)} title="Bold (Ctrl+B)" />
                     <RibbonButton label="Italic" icon="italic" iconOnly pressed={cmd.active("italic")} disabled={!textOn} onClick={() => cmd.run("italic", null)} title="Italic (Ctrl+I)" />
                     <RibbonButton label="Underline" icon="underline" iconOnly pressed={cmd.active("underline")} disabled={!textOn} onClick={() => cmd.run("underline", null)} title="Underline (Ctrl+U)" />
-                    <RibbonButton label="Strikethrough" icon="strike" iconOnly pressed={cmd.active("strikethrough")} disabled={!textOn} onClick={() => cmd.run("strikethrough", null)} />
+                    <RibbonButton label="Strikethrough" icon="strike" iconOnly pressed={cmd.active("strikethrough")} disabled={!textOn} onClick={() => cmd.run("strikethrough", null)} title="Strikethrough" />
+                    <RibbonButton label="Subscript" icon="subscript" iconOnly disabled={!canShape} onClick={() => baselineToggle(-25)} title="Subscript (Ctrl+=)" />
+                    <RibbonButton label="Superscript" icon="superscript" iconOnly disabled={!canShape} onClick={() => baselineToggle(30)} title="Superscript (Ctrl+Shift+=)" />
                     <RibbonButton label="Font Color" icon="fontColor" swatch={fontColor} iconOnly split disabled={!cmd.on("textColor")} onClick={() => pickColor("font", fontColor)} menuContent={colorMenu("font")} />
                   </RibbonRow>
                 </RibbonStack>
@@ -506,7 +829,7 @@ export function App() {
                 <RibbonStack rows={2}>
                   <RibbonRow>
                     {(["l", "ctr", "r", "just"] as const).map((a) => (
-                      <RibbonButton key={a} label={ALIGN[a][1]} icon={ALIGN_ICON[a]} iconOnly pressed={cmd.state("alignment").value === a} disabled={!cmd.on("alignment")} onClick={() => cmd.run("alignment", { value: a })} />
+                      <RibbonButton key={a} label={ALIGN[a][1]} icon={ALIGN_ICON[a]} iconOnly title={`${ALIGN[a][1]} (Ctrl+${ALIGN_KEY[a]})`} pressed={cmd.state("alignment").value === a} disabled={!cmd.on("alignment")} onClick={() => cmd.run("alignment", { value: a })} />
                     ))}
                   </RibbonRow>
                 </RibbonStack>
@@ -524,6 +847,12 @@ export function App() {
                 <RibbonStack>
                   <RibbonButton label="Shape Fill" icon="fill" swatch="#4472c4" disabled={!canShape && !shapeOn} menuContent={colorMenu("fill")} />
                   <RibbonButton label="Shape Outline" icon="outline" disabled={!canShape && !cmd.on("shapeStrokeColor")} menuContent={colorMenu("outline")} />
+                </RibbonStack>
+              </RibbonGroup>
+              <RibbonGroup label="Editing">
+                <RibbonStack>
+                  <RibbonButton label="Find" icon="find" disabled={!api} onClick={() => setFinder({ replace: false, text: lastFind.current.text, with: "", matchCase: lastFind.current.matchCase })} title="Find (Ctrl+F)" />
+                  <RibbonButton label="Replace" icon="replace" disabled={!api} onClick={() => setFinder({ replace: true, text: lastFind.current.text, with: "", matchCase: lastFind.current.matchCase })} title="Replace (Ctrl+H)" />
                 </RibbonStack>
               </RibbonGroup>
             </>
@@ -607,6 +936,15 @@ export function App() {
             </>
           ),
         },
+        {
+          id: "help",
+          label: "Help",
+          content: (
+            <RibbonGroup label="Help">
+              <RibbonButton label="Keyboard Shortcuts" icon="keyboard" large onClick={() => setHelpOpen(true)} title="Keyboard Shortcuts (F1)" />
+            </RibbonGroup>
+          ),
+        },
       ]}
     />
   );
@@ -661,6 +999,10 @@ export function App() {
             "separator",
             { label: "Save", icon: "save", shortcut: "Ctrl+S", disabled: !api, onClick: () => void save() },
             { label: "Save As…", icon: "saveAs", shortcut: "F12", disabled: !api, onClick: () => void save(true) },
+            { label: "Print…", icon: "print", shortcut: "Ctrl+P", disabled: !api, onClick: () => void print() },
+            "separator",
+            { label: "Keyboard Shortcuts", icon: "keyboard", shortcut: "F1", onClick: () => setHelpOpen(true) },
+            ...(isTauri() ? ["separator" as const, { label: "Close", icon: "close", shortcut: "Ctrl+W", onClick: closeWindow }] : []),
           ]}
         />
       )}
@@ -706,6 +1048,23 @@ export function App() {
             void withHandle("Speaker notes", (h, id) => h.setSlideNotes(id, text));
           }}
         />
+      )}
+      {finder && (
+        <FindPanel
+          state={finder}
+          onChange={(f) => setFinder(f)}
+          onClose={() => setFinder(null)}
+          onFind={() => void findNext(finder.text, finder.matchCase)}
+          onReplace={() => void replaceOne(finder.text, finder.with, finder.matchCase)}
+          onReplaceAll={() => void replaceAll(finder.text, finder.with, finder.matchCase)}
+        />
+      )}
+      {helpOpen && <ShortcutsDialog app="Slides" sections={SLIDES_SHORTCUTS} onClose={() => setHelpOpen(false)} />}
+      {printPages && createPortal(
+        <div className="sl-print">
+          {printPages.map((u) => <img key={u} src={u} alt="" />)}
+        </div>,
+        document.body,
       )}
       {confirm && (
         <Dialog
@@ -942,6 +1301,16 @@ export function App() {
   );
 }
 
+/** Where a shape draws: its own position, or the layout placeholder's it inherits. */
+function geometryOf(sh: { x: number; y: number; width: number; height: number; inherited?: { x: number; y: number; width: number; height: number } | null }) {
+  return sh.width > 0 || !sh.inherited ? sh : sh.inherited;
+}
+
+/** A run's style without empty fields, ready to write back. */
+function clean(style: object): object {
+  return Object.fromEntries(Object.entries(style).filter(([, v]) => v != null));
+}
+
 function hiddenOf(doc: PptxDocument): Set<string> {
   return new Set(doc.slides.filter((s) => doc.slideXml(s.part).getAttribute("show") === "0").map((s) => s.part.replace(/^\//, "")));
 }
@@ -1015,4 +1384,41 @@ async function imageSize(data: Uint8Array, type: string): Promise<{ w: number; h
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+type FinderState = { replace: boolean; text: string; with: string; matchCase: boolean; note?: string };
+
+/** PowerPoint's Find and Replace box: it floats over the slide and leaves it editable. */
+function FindPanel({ state, onChange, onClose, onFind, onReplace, onReplaceAll }: {
+  state: FinderState;
+  onChange: (s: FinderState) => void;
+  onClose: () => void;
+  onFind: () => void;
+  onReplace: () => void;
+  onReplaceAll: () => void;
+}) {
+  const set = (patch: Partial<FinderState>) => onChange({ ...state, note: undefined, ...patch });
+  const keys = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") { e.preventDefault(); onClose(); }
+    if (e.key === "Enter") { e.preventDefault(); onFind(); }
+  };
+  return (
+    <div className="sl-find" role="dialog" aria-label={state.replace ? "Replace" : "Find"} onKeyDown={keys}>
+      <div className="sl-find-head">
+        <button className={!state.replace ? "on" : ""} onClick={() => set({ replace: false })}>Find</button>
+        <button className={state.replace ? "on" : ""} onClick={() => set({ replace: true })}>Replace</button>
+        <span style={{ flex: 1 }} />
+        <button className="sl-find-x" aria-label="Close" title="Close (Esc)" onClick={onClose}><Icon name="windowClose" size={14} /></button>
+      </div>
+      <label>Find what<input className="os-input" autoFocus value={state.text} onChange={(e) => set({ text: e.target.value })} /></label>
+      {state.replace && <label>Replace with<input className="os-input" value={state.with} onChange={(e) => set({ with: e.target.value })} /></label>}
+      <label className="sl-find-check"><input type="checkbox" checked={state.matchCase} onChange={(e) => set({ matchCase: e.target.checked })} /> Match case</label>
+      <div className="sl-find-actions">
+        <button className="os-btn primary" disabled={!state.text} onClick={onFind}>Find Next</button>
+        {state.replace && <button className="os-btn" disabled={!state.text} onClick={onReplace}>Replace</button>}
+        {state.replace && <button className="os-btn" disabled={!state.text} onClick={onReplaceAll}>Replace All</button>}
+      </div>
+      {state.note && <div className="sl-find-note" aria-live="polite">{state.note}</div>}
+    </div>
+  );
 }

@@ -85,3 +85,25 @@
 /* The editor's own "Add slide / Delete slide" buttons duplicate the ribbon. */
 .sl-engine aside[aria-label="Slides"] + div { display: none !important; }
 .sl-engine { background: var(--bg); }
+
+/* Find and Replace */
+.sl-find { position: fixed; top: 150px; right: 24px; z-index: 900; width: 300px; background: var(--panel, #fff); border: 1px solid var(--border, #d0d0d0); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,0.22); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.sl-find label { display: flex; flex-direction: column; gap: 3px; }
+.sl-find label .os-input { height: 28px; }
+.sl-find .sl-find-check { flex-direction: row; align-items: center; gap: 6px; }
+.sl-find-head { display: flex; gap: 4px; align-items: center; }
+.sl-find-head button { border: 0; background: transparent; padding: 4px 8px; border-radius: 4px; font: inherit; cursor: pointer; border-bottom: 2px solid transparent; }
+.sl-find-head button.on { border-bottom-color: var(--accent); font-weight: 600; }
+.sl-find-head .sl-find-x { padding: 4px; }
+.sl-find-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.sl-find-note { color: var(--muted, #666); }
+
+/* Print (Ctrl+P): only the slide pages */
+.sl-print { display: none; }
+@media print {
+  @page { size: landscape; margin: 0.4in; }
+  body > *:not(.sl-print) { display: none !important; }
+  .sl-print { display: block; }
+  .sl-print img { display: block; width: 100%; height: auto; max-height: 100vh; object-fit: contain; break-after: page; page-break-after: always; }
+  .sl-print img:last-child { break-after: auto; page-break-after: auto; }
+}

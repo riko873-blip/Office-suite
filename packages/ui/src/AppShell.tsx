@@ -14,6 +14,8 @@ export interface CommandDef {
   /** Extra words the search box matches (e.g. "insert picture image photo"). */
   keywords?: string;
   icon?: string;
+  /** The keyboard shortcut, shown beside the result (e.g. "Ctrl+M"). */
+  shortcut?: string;
   run: () => void;
   disabled?: boolean;
 }
@@ -157,6 +159,7 @@ function CommandSearch({ commands }: { commands: CommandDef[] }) {
               <span className="os-menu-check" />
               <span className="os-menu-icon">{c.icon ? <Icon name={c.icon} size={18} /> : null}</span>
               <span className="os-menu-label">{c.label}</span>
+              {c.shortcut && <span className="os-menu-shortcut">{c.shortcut}</span>}
             </button>
           ))}
         </div>

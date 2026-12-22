@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type ReactNode, type MouseEvent } from "react";
 import { Icon } from "./icons";
 import { DropMenu, type MenuEntry } from "./Menu";
 
@@ -39,6 +39,18 @@ export function Ribbon({ tabs, onFile, initialTab, activeTab, onTabChange, tabRo
     if (collapsed) setPeek(id !== current?.id || !peek);
   };
   const showBody = !collapsed || peek;
+  // Ctrl+F1 collapses or pins the ribbon, as in Office.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "F1") {
+        e.preventDefault();
+        setCollapsed((c) => !c);
+        setPeek(false);
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   return (
     <div className={"os-ribbon" + (collapsed ? " collapsed" : "")}>
       <div className="os-ribbon-tabs" role="tablist">

@@ -129,6 +129,14 @@ body { font-family: var(--font); font-size: 12px; color: var(--text); background
 .os-dialog { background: var(--panel); min-width: 320px; max-width: 80vw; border-radius: 6px; box-shadow: 0 8px 32px rgba(0,0,0,0.3); display: flex; flex-direction: column; }
 .os-dialog-title { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid var(--border); }
 .os-dialog-content { padding: 16px; }
+.os-shortcuts-search { width: 100%; height: 28px; margin-bottom: 8px; box-sizing: border-box; }
+.os-shortcuts { max-height: 60vh; overflow: auto; min-width: min(560px, 76vw); }
+.os-shortcuts h3 { font-size: 13px; margin: 12px 0 4px; color: var(--accent); }
+.os-shortcuts table { width: 100%; border-collapse: collapse; }
+.os-shortcuts td { padding: 3px 4px; border-bottom: 1px solid #eee; vertical-align: top; }
+.os-shortcuts td:last-child { text-align: right; white-space: nowrap; }
+.os-shortcuts kbd { font: 11px/1.6 inherit; font-family: inherit; padding: 0 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 3px; background: #fafafa; }
+.os-kbd-or, .os-muted { color: var(--muted); }
 .os-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
 .os-dialog-actions .os-btn { border-color: var(--border); min-width: 72px; }
 .os-dialog-actions .os-btn.primary { background: var(--accent); color: var(--accent-fg); }
