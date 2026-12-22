@@ -47,6 +47,9 @@ export const WORD_KEYMAP: Record<string, string> = {
   // Paragraph moves
   "Alt-Shift-ArrowUp": "moveUp",
   "Alt-Shift-ArrowDown": "moveDown",
+  // Review
+  "Mod-Shift-e": "toggleTracking",
+  "Mod-Alt-m": "newComment",
   // Views and tools
   F7: "spelling",
   "Mod-Alt-p": "printLayout",
@@ -139,6 +142,8 @@ export const WORD_SHORTCUTS: { group: string; rows: ShortcutRow[] }[] = [
     group: "View and tools",
     rows: [
       { keys: "F7", what: "Spelling on or off" },
+      { keys: "Ctrl+Shift+E", what: "Track Changes on or off" },
+      { keys: "Ctrl+Alt+M", what: "New comment" },
       { keys: "Ctrl+Alt+P", what: "Print Layout (editing view)" },
       { keys: "Ctrl+mouse wheel", what: "Zoom" },
       { keys: "F1", what: "Help: this list" },

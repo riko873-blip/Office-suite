@@ -3,6 +3,7 @@ import type { Mark, Node as PMNode } from "prosemirror-model";
 import type { DocxDocument } from "./import";
 import { allocateNewLists, NEW_BULLET, NEW_DECIMAL } from "./numbering";
 import type { PropList } from "./schema";
+import { writeComments } from "./comments";
 import { EMU_PER_PX, getPicture, resizeDrawingXml, writeNewPicture } from "./pictures";
 
 // Child order required by the WordprocessingML schema. Word refuses files
@@ -51,6 +52,13 @@ interface ExportCtx {
   listIds: Record<string, string>;
   docPrSeq?: number;
   textWidthTw: number;
+  /** Running index of inline nodes in document order (matches commentBounds). */
+  inlineIdx: number;
+  commentStarts: Map<number, string[]>;
+  commentEnds: Map<number, string[]>;
+  usedComments: Set<string>;
+  /** Next w:id for <w:ins>/<w:del>. */
+  revId: number;
 }
 
 /**
@@ -75,7 +83,13 @@ export function exportDocx(d: DocxDocument, doc: PMNode): Uint8Array {
     pkg,
     listIds,
     textWidthTw: d.page.widthTw - d.page.marginTw.left - d.page.marginTw.right,
+    inlineIdx: 0,
+    commentStarts: new Map(),
+    commentEnds: new Map(),
+    usedComments: new Set(),
+    revId: 9000,
   };
+  commentBounds(doc, ctx);
 
   let body = "";
   doc.forEach((block) => (body += writeBlock(ctx, block)));
@@ -94,6 +108,8 @@ export function exportDocx(d: DocxDocument, doc: PMNode): Uint8Array {
     out = text.replace(/<w:body\s*\/>/, "").replace(/<\/w:document>\s*$/, `<w:body>${body}</w:body></w:document>`);
   }
   if (d.pageColor !== undefined) out = writePageColor(pkg, mainPath, out, d.pageColor);
+  if (d.comments) writeComments(pkg, mainPath, d.comments, ctx.usedComments);
+  if (d.trackRevisions !== undefined) writeTrackRevisions(pkg, mainPath, d.trackRevisions);
   pkg.setText(mainPath, out);
   return pkg.save();
 }
@@ -128,21 +144,41 @@ function linkOf(marks: readonly Mark[]): Mark | undefined {
   return marks.find((m) => m.type.name === "link");
 }
 
+function trackOf(marks: readonly Mark[]): Mark | undefined {
+  return marks.find((m) => m.type.name === "insertion" || m.type.name === "deletion");
+}
+
+function sameMark(a: Mark | undefined, b: Mark | undefined): boolean {
+  return a === b || (!!a && !!b && a.eq(b));
+}
+
 function writeInlines(ctx: ExportCtx, parent: PMNode): string {
+  // Three nesting levels, like Word writes them: paragraph > hyperlink > ins/del > run.
   let out = "";
   let currentLink: Mark | undefined;
   let linkBuf = "";
+  let currentTrack: Mark | undefined;
+  let trackBuf = "";
   // Pending run, merged while consecutive pieces share the same rPr.
   let runPr: string | null = null;
   let runBody = "";
 
   const flushRun = () => {
-    if (runPr !== null) linkBuf += `<w:r>${runPr}${runBody}</w:r>`;
+    if (runPr !== null) trackBuf += `<w:r>${runPr}${runBody}</w:r>`;
     runPr = null;
     runBody = "";
   };
-  const flushLink = () => {
+  const flushTrack = () => {
     flushRun();
+    if (currentTrack && trackBuf) {
+      const t = currentTrack.attrs;
+      const tag = currentTrack.type.name === "insertion" ? "w:ins" : "w:del";
+      linkBuf += `<${tag} w:id="${ctx.revId++}" w:author="${escapeAttr(t.author || "Docs")}"${t.date ? ` w:date="${escapeAttr(t.date)}"` : ""}>${trackBuf}</${tag}>`;
+    } else linkBuf += trackBuf;
+    trackBuf = "";
+  };
+  const flushLink = () => {
+    flushTrack();
     if (currentLink) out += `<w:hyperlink${hyperlinkAttrs(ctx, currentLink)}>${linkBuf}</w:hyperlink>`;
     else out += linkBuf;
     linkBuf = "";
@@ -154,14 +190,26 @@ function writeInlines(ctx: ExportCtx, parent: PMNode): string {
   };
 
   parent.forEach((node) => {
+    const idx = ctx.inlineIdx++;
     const link = linkOf(node.marks);
-    if (!(link === currentLink || (link && currentLink && link.eq(currentLink)))) {
+    if (!sameMark(link, currentLink)) {
       flushLink();
       currentLink = link;
     }
+    const track = trackOf(node.marks);
+    if (!sameMark(track, currentTrack)) {
+      flushTrack();
+      currentTrack = track;
+    }
+    const starts = ctx.commentStarts.get(idx);
+    if (starts) {
+      flushRun();
+      for (const id of starts) trackBuf += `<w:commentRangeStart w:id="${escapeAttr(id)}"/>`;
+    }
+    const deleted = track?.type.name === "deletion";
     switch (node.type.name) {
       case "text":
-        addToRun(writeRPr(node.marks), textContent(node.text ?? ""));
+        addToRun(writeRPr(node.marks), textContent(node.text ?? "", deleted));
         break;
       case "tab":
         addToRun(writeRPr(node.marks), "<w:tab/>");
@@ -174,12 +222,41 @@ function writeInlines(ctx: ExportCtx, parent: PMNode): string {
         break;
       case "opaque_inline":
         flushRun();
-        linkBuf += node.attrs.xml;
+        trackBuf += node.attrs.xml;
         break;
+    }
+    const ends = ctx.commentEnds.get(idx);
+    if (ends) {
+      flushTrack();
+      for (const id of ends) linkBuf += `<w:commentRangeEnd w:id="${escapeAttr(id)}"/><w:r><w:commentReference w:id="${escapeAttr(id)}"/></w:r>`;
     }
   });
   flushLink();
   return out;
+}
+
+/** First and last inline (in document order) of every comment's range. */
+function commentBounds(doc: PMNode, ctx: ExportCtx): void {
+  let idx = 0;
+  const first = new Map<string, number>();
+  const last = new Map<string, number>();
+  doc.descendants((n) => {
+    if (!n.isInline) return true;
+    for (const m of n.marks) {
+      if (m.type.name !== "comment") continue;
+      const id = String(m.attrs.id);
+      if (!first.has(id)) first.set(id, idx);
+      last.set(id, idx);
+    }
+    if (n.type.name === "opaque_inline") for (const m of (n.attrs.xml as string).matchAll(/<w:commentReference w:id="([^"]+)"/g)) ctx.usedComments.add(m[1]);
+    idx++;
+    return false;
+  });
+  for (const [id, i] of first) {
+    ctx.usedComments.add(id);
+    ctx.commentStarts.set(i, [...(ctx.commentStarts.get(i) ?? []), id]);
+  }
+  for (const [id, i] of last) ctx.commentEnds.set(i, [...(ctx.commentEnds.get(i) ?? []), id]);
 }
 
 function imageXml(ctx: ExportCtx, node: PMNode): string {
@@ -218,7 +295,7 @@ function hyperlinkAttrs(ctx: ExportCtx, link: Mark): string {
 }
 
 /** Text to run content: splits out tabs, breaks and special hyphens. */
-function textContent(text: string): string {
+function textContent(text: string, deleted = false): string {
   let out = "";
   for (const part of clean(text).split(/([\t\n\u2011\u00ad])/)) {
     if (part === "") continue;
@@ -226,7 +303,10 @@ function textContent(text: string): string {
     else if (part === "\n") out += "<w:br/>";
     else if (part === "\u2011") out += "<w:noBreakHyphen/>";
     else if (part === "\u00ad") out += "<w:softHyphen/>";
-    else out += `<w:t${/^\s|\s$/.test(part) ? ' xml:space="preserve"' : ""}>${escapeText(part)}</w:t>`;
+    else {
+      const tag = deleted ? "w:delText" : "w:t";
+      out += `<${tag}${/^\s|\s$/.test(part) ? ' xml:space="preserve"' : ""}>${escapeText(part)}</${tag}>`;
+    }
   }
   return out;
 }
@@ -313,4 +393,19 @@ function writePageColor(pkg: OpcPackage, mainPath: string, xml: string, color: s
     pkg.setText(path, out);
   }
   return xml;
+}
+
+/** Review > Track Changes: <w:trackRevisions/> in settings, so Word keeps tracking. */
+function writeTrackRevisions(pkg: OpcPackage, mainPath: string, on: boolean): void {
+  const rel = pkg.getRels(mainPath).find((r) => r.type.endsWith("/settings"));
+  const path = rel ? pkg.resolveTarget(mainPath, rel.target) : undefined;
+  const settings = path ? pkg.getText(path) : undefined;
+  if (!path || !settings) return;
+  const has = /<w:trackRevisions\b[^>]*\/>/.test(settings);
+  if (on === has) return;
+  if (!on) return pkg.setText(path, settings.replace(/<w:trackRevisions\b[^>]*\/>/, ""));
+  // CT_Settings order: ... removeDateAndTime, doNotDisplayPageBoundaries, displayBackgroundShape, printPostScriptOverText, ... mirrorMargins, alignBordersAndEdges, ... gutterAtTop, hideSpellingErrors, hideGrammaticalErrors, activeWritingStyle, proofState, formsDesign, attachedTemplate, linkStyles, stylePaneFormatFilter, stylePaneSortMethod, documentType, mailMerge, revisionView, trackRevisions
+  const before = settings.match(/<w:(?:doNotTrackMoves|doNotTrackFormatting|documentProtection|autoFormatOverride|styleLockTheme|styleLockQFSet|defaultTabStop)\b/);
+  const out = before && before.index !== undefined ? settings.slice(0, before.index) + "<w:trackRevisions/>" + settings.slice(before.index) : settings.replace(/(<w:settings\b[^>]*>)/, "$1<w:trackRevisions/>");
+  pkg.setText(path, out);
 }

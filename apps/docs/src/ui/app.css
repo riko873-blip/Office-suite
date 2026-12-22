@@ -198,3 +198,41 @@ body { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13px; color: #
 .docs-shortcuts td { padding: 3px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
 .docs-shortcuts td:first-child { white-space: nowrap; font-family: Consolas, monospace; color: #333; width: 45%; }
 .docs-ls { font-size: 13px; font-weight: 600; }
+
+/* ---- v5: comments and track changes ---- */
+.docs-workspace { flex: 1; display: flex; min-height: 0; position: relative; }
+.docs-workspace > .canvas { flex: 1; min-width: 0; }
+.page .ProseMirror ins.w-ins { text-decoration: underline; color: #1f6f43; }
+.page .ProseMirror del.w-del { text-decoration: line-through; color: #b3261e; }
+.page.markup-none .ProseMirror del.w-del, .page.markup-original .ProseMirror ins.w-ins { display: none; }
+.page.markup-none .ProseMirror ins.w-ins, .page.markup-original .ProseMirror del.w-del { text-decoration: none; color: inherit; }
+.page .ProseMirror .w-comment { background: rgba(255, 213, 79, .35); border-bottom: 1px solid rgba(214, 160, 0, .8); }
+.page .ProseMirror .w-comment .w-comment { background: rgba(255, 193, 7, .45); }
+.page.markup-original .ProseMirror .w-comment, .page.markup-none .ProseMirror .w-comment { background: none; border: 0; }
+.docs-tracking-on { color: #b3261e; cursor: pointer; }
+.docs-small { font-size: 11px; color: #555; }
+.docs-markup { width: 110px; }
+.docs-comments { width: 300px; flex-shrink: 0; border-left: 1px solid #ddd; background: #fafafa; overflow: auto; padding: 8px 10px 20px; font-size: 13px; }
+.phone .docs-comments { position: absolute; inset: 0; width: auto; z-index: 20; border: 0; }
+.docs-comments header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.docs-x { border: 0; background: none; font-size: 20px; cursor: pointer; color: #555; }
+.docs-author { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #666; margin-bottom: 10px; }
+.docs-author input, .docs-thread-actions input, .docs-draft textarea { font: inherit; font-size: 13px; border: 1px solid #c8c8c8; border-radius: 4px; padding: 5px 7px; }
+.docs-empty { color: #777; }
+.docs-thread { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; }
+.docs-thread.active { border-color: var(--accent); box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+.docs-thread.done { opacity: .65; }
+.docs-anchor { color: #777; font-size: 11.5px; margin-bottom: 4px; font-style: italic; }
+.docs-comment + .docs-comment { margin-top: 8px; }
+.docs-comment.reply { padding-left: 12px; border-left: 2px solid #eee; }
+.docs-comment-head { display: flex; align-items: center; gap: 6px; }
+.docs-avatar { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 10px; display: inline-flex; align-items: center; justify-content: center; }
+.docs-comment-author { font-weight: 600; }
+.docs-comment-date { color: #888; font-size: 11px; margin-left: auto; }
+.docs-comment-text { margin-top: 4px; white-space: pre-wrap; }
+.docs-thread-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.docs-thread-actions input { flex: 1 1 100%; }
+.docs-thread-actions button, .docs-draft button { border: 1px solid #c8c8c8; background: #fff; border-radius: 4px; padding: 4px 9px; cursor: pointer; font: inherit; font-size: 12px; }
+.docs-draft textarea { width: 100%; min-height: 60px; box-sizing: border-box; resize: vertical; }
+.docs-draft div { display: flex; gap: 6px; margin-top: 6px; }
+.docs-draft button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
