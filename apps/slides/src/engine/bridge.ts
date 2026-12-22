@@ -8,6 +8,8 @@ export interface EngineView {
   /** One-based slide number shown in the editor. */
   slide: number;
   slideId: string | null;
+  /** The resolved zoom (1 = 100%), including "fit". */
+  zoom: number | null;
 }
 
 export interface Bridge {
@@ -30,6 +32,7 @@ export function createBridge(onView: (v: EngineView) => void): Bridge {
       selection: s.selection,
       slide: s.selection?.slide ?? s.layout?.slide ?? 1,
       slideId: s.selection?.slideId ?? s.layout?.slideId ?? null,
+      zoom: s.layout?.zoom ?? null,
     });
   };
   const plugin = definePptxPlugin<object>({

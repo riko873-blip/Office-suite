@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
-  AppShell, Ribbon, RibbonGroup, RibbonButton, Dialog, openFile, saveFile, readPath, isTauri, baseName,
+  AppShell, Ribbon, RibbonGroup, RibbonButton, RibbonStack, RibbonRow, DropMenu, ColorGrid, Icon, Dialog, type MenuEntry, type CommandDef, openFile, saveFile, readPath, isTauri, baseName,
   useIsPhone, PhoneShell, PhoneButton, PhoneCmd, PhoneGroup, PhoneIconRow, PhoneIconBtn, PhoneGrid,
 } from "@office/ui";
 import { PptxEditor, type PptxAsyncEditorApi, type PptxCommandArgs, type PptxCommandId, type PptxCommandState, type PptxCommandStore } from "@betteroffice/pptx-react";
@@ -20,7 +20,8 @@ const SHAPES: [string, string, string][] = [
 ];
 const PALETTE = ["#000000", "#FFFFFF", "#7F7F7F", "#C00000", "#FF0000", "#FFC000", "#FFFF00", "#92D050", "#00B050", "#00B0F0", "#0070C0", "#002060", "#7030A0", "#C2541D"];
 const EMU_IN = 914400;
-const ALIGN = { l: ["⯇≡", "Align left"], ctr: ["≡", "Center"], r: ["≡⯈", "Align right"], just: ["☰", "Justify"] } as const;
+const ALIGN = { l: ["⯇≡", "Align Left"], ctr: ["≡", "Center"], r: ["≡⯈", "Align Right"], just: ["☰", "Justify"] } as const;
+const ALIGN_ICON = { l: "alignLeft", ctr: "alignCenter", r: "alignRight", just: "justify" } as const;
 
 interface FileState {
   path?: string;
@@ -81,6 +82,7 @@ export function App() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showNotes, setShowNotes] = useState(true);
   // The engine doesn't report hidden slides, so we read them from the file ourselves.
   const [hiddenParts, setHiddenParts] = useState<Set<string>>(new Set());
   const isPhone = useIsPhone();
@@ -403,14 +405,59 @@ export function App() {
     void withHandle("Delete", (h, slide) => h.removeShape(slide, shapeId));
   };
 
-  const below = (e: React.MouseEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    return { x: Math.min(r.left, window.innerWidth - 240), y: r.bottom };
-  };
   const bottomMenu = (kind: "shapes" | "table" | "layout" | "palette", extra: object = {}): Menu =>
     ({ kind, x: 8, y: Math.max(60, window.innerHeight - 380), ...extra }) as Menu;
 
   // ---- desktop ribbon -----------------------------------------------------------
+
+  const layoutItems = (change: boolean): MenuEntry[] =>
+    layoutOptions.filter((o) => o.args.layoutPartPath).map((o) => ({
+      label: o.label,
+      icon: "layout",
+      checked: change ? o.args.layoutPartPath === curSlide?.layoutPartPath || o.args.layoutPartPath === "/" + curSlide?.layoutPartPath : undefined,
+      onClick: () => (change ? changeLayout(o.args.layoutPartPath!) : cmd.run("insertSlide", o.args)),
+    }));
+  const shapeGallery = (close: () => void) => (
+    <div className="sl-shape-grid">
+      {SHAPES.map(([prst, label, icon]) => (
+        <button key={prst} title={label} aria-label={label} onClick={() => { close(); insertShape(prst); }}>{icon}</button>
+      ))}
+    </div>
+  );
+  const colorMenu = (which: "font" | "fill" | "outline") => (close: () => void) => (
+    <ColorGrid
+      automaticLabel={which === "font" ? "Automatic" : undefined}
+      noneLabel={which === "fill" ? "No Fill" : which === "outline" ? "No Outline" : undefined}
+      onPick={(c) => { close(); if (which === "font" && !c) pickColor("font", "#000000"); else pickColor(which, c); }}
+    />
+  );
+  const fontColor = cmd.state("textColor").value ?? "#c00000";
+  const zoomValue = typeof zoomState.value === "number" ? zoomState.value : view?.zoom ?? 1;
+
+  const commands: CommandDef[] = !api ? [
+    { label: "New presentation", icon: "new", run: newPresentation },
+    { label: "Open", icon: "open", keywords: "file", run: open },
+  ] : [
+    { label: "New Slide", icon: "newSlide", keywords: "add insert", run: () => cmd.run("insertSlide", {}) },
+    { label: "Duplicate Slide", icon: "duplicate", keywords: "copy", run: () => cmd.run("duplicateSlide", null) },
+    { label: "Delete Slide", icon: "delete", keywords: "remove", run: () => cmd.run("deleteSlide", null) },
+    { label: curHidden ? "Unhide Slide" : "Hide Slide", icon: "hideSlide", run: toggleHidden },
+    { label: "Insert Picture", icon: "picture", keywords: "image photo", run: () => void insertPicture() },
+    { label: "Insert Table", icon: "table", keywords: "grid", run: () => insertTable(3, 3) },
+    { label: "Insert Text Box", icon: "textBox", keywords: "text", run: () => void insertTextBox() },
+    ...SHAPES.map(([prst, label]) => ({ label: `Insert ${label}`, icon: "shapes", keywords: "shape", run: () => insertShape(prst) })),
+    { label: "Start Slide Show From Beginning", icon: "present", keywords: "present play", run: () => void present(true) },
+    { label: "Start Slide Show From Current Slide", icon: "presentCurrent", keywords: "present play", run: () => void present(false) },
+    { label: "Speaker Notes", icon: "notes", keywords: "show hide", run: () => setShowNotes((n) => !n) },
+    { label: "Fit to Window", icon: "fit", keywords: "zoom", run: () => cmd.run("zoom", { scale: "fit" }) },
+    { label: "Save", icon: "save", run: () => void save() },
+    { label: "Save As", icon: "saveAs", run: () => void save(true) },
+    { label: "Open", icon: "open", run: open },
+    { label: "New presentation", icon: "new", run: newPresentation },
+    { label: "Undo", icon: "undo", run: () => cmd.run("undo", null) },
+    { label: "Redo", icon: "redo", run: () => cmd.run("redo", null) },
+    ...layoutOptions.filter((o) => o.args.layoutPartPath).map((o) => ({ label: `Layout: ${o.label}`, icon: "layout", keywords: "change slide layout", run: () => changeLayout(o.args.layoutPartPath!) })),
+  ];
 
   const ribbon = (
     <Ribbon
@@ -422,45 +469,62 @@ export function App() {
           content: (
             <>
               <RibbonGroup label="Clipboard">
-                <RibbonButton label="Paste" icon="📋" large disabled={!cmd.on("paste")} onClick={() => cmd.run("paste", null)} />
-                <RibbonButton label="Cut" icon="✂" disabled={!cmd.on("cut")} onClick={() => cmd.run("cut", null)} />
-                <RibbonButton label="Copy" icon="⧉" disabled={!cmd.on("copy")} onClick={() => cmd.run("copy", null)} />
+                <RibbonButton label="Paste" icon="paste" large disabled={!cmd.on("paste")} onClick={() => cmd.run("paste", null)} split
+                  menu={[{ label: "Paste", icon: "paste", shortcut: "Ctrl+V", disabled: !cmd.on("paste"), onClick: () => cmd.run("paste", null) }, { label: "Paste as plain text", icon: "textBox", shortcut: "Ctrl+Shift+V", disabled: !cmd.on("pasteAsPlainText"), onClick: () => cmd.run("pasteAsPlainText", null) }]} />
+                <RibbonStack>
+                  <RibbonButton label="Cut" icon="cut" disabled={!cmd.on("cut")} onClick={() => cmd.run("cut", null)} title="Cut (Ctrl+X)" />
+                  <RibbonButton label="Copy" icon="copy" disabled={!cmd.on("copy")} onClick={() => cmd.run("copy", null)} title="Copy (Ctrl+C)" />
+                  <RibbonButton label="Duplicate" icon="duplicate" disabled={!cmd.on("duplicateSlide")} onClick={() => cmd.run("duplicateSlide", null)} title="Duplicate slide" />
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Slides">
-                <RibbonButton label="New Slide" icon="＋" large disabled={!cmd.on("insertSlide")} onClick={() => cmd.run("insertSlide", {})} title="Ctrl+M" />
-                <RibbonButton label="New with Layout ▾" disabled={!cmd.on("insertSlide")} onClick={(e) => setMenu({ kind: "layout", ...below(e) })} />
-                <RibbonButton label="Change Layout ▾" disabled={!api} onClick={(e) => setMenu({ kind: "layout", change: true, ...below(e) })} />
-                <RibbonButton label="Duplicate" icon="⧉" disabled={!cmd.on("duplicateSlide")} onClick={() => cmd.run("duplicateSlide", null)} />
-                <RibbonButton label="Delete" icon="🗑" disabled={!cmd.on("deleteSlide")} onClick={() => cmd.run("deleteSlide", null)} />
+                <RibbonButton label="New Slide" icon="newSlide" large split disabled={!cmd.on("insertSlide")} onClick={() => cmd.run("insertSlide", {})} title="New Slide (Ctrl+M)" menu={() => [{ heading: "New slide with layout" }, ...layoutItems(false)]} />
+                <RibbonStack>
+                  <RibbonButton label="Layout" icon="layout" disabled={!api} menu={() => layoutItems(true)} />
+                  <RibbonButton label={curHidden ? "Unhide" : "Hide"} icon="hideSlide" disabled={!api || busy} onClick={toggleHidden} title={curHidden ? "Unhide slide" : "Hide slide"} />
+                  <RibbonButton label="Delete" icon="delete" disabled={!cmd.on("deleteSlide")} onClick={() => cmd.run("deleteSlide", null)} title="Delete slide" />
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Font">
-                {fontSelect("os-select", { width: 150 })}
-                {sizeSelect("os-select", { width: 60 })}
-                <RibbonButton label="Grow" icon="A⁺" iconOnly disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "increase" })} title="Increase font size" />
-                <RibbonButton label="Shrink" icon="A⁻" iconOnly disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "decrease" })} title="Decrease font size" />
-                <div style={{ flexBasis: "100%", height: 0 }} />
-                <RibbonButton label="Bold" icon={<b>B</b>} iconOnly pressed={cmd.active("bold")} disabled={!textOn} onClick={() => cmd.run("bold", null)} title="Bold (Ctrl+B)" />
-                <RibbonButton label="Italic" icon={<i>I</i>} iconOnly pressed={cmd.active("italic")} disabled={!textOn} onClick={() => cmd.run("italic", null)} title="Italic (Ctrl+I)" />
-                <RibbonButton label="Underline" icon={<u>U</u>} iconOnly pressed={cmd.active("underline")} disabled={!textOn} onClick={() => cmd.run("underline", null)} title="Underline (Ctrl+U)" />
-                <RibbonButton label="Strikethrough" icon={<s>S</s>} iconOnly pressed={cmd.active("strikethrough")} disabled={!textOn} onClick={() => cmd.run("strikethrough", null)} />
-                <RibbonButton label="Font Color" icon={<span style={{ borderBottom: `3px solid ${cmd.state("textColor").value ?? "#c00000"}` }}>A</span>} iconOnly disabled={!cmd.on("textColor")} onClick={(e) => setMenu({ kind: "palette", target: "font", ...below(e) })} />
+                <RibbonStack rows={2}>
+                  <RibbonRow>
+                    {fontSelect("os-select", { width: 150 })}
+                    {sizeSelect("os-select", { width: 56 })}
+                    <RibbonButton label="Increase Font Size" icon="grow" iconOnly disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "increase" })} title="Increase Font Size (Ctrl+])" />
+                    <RibbonButton label="Decrease Font Size" icon="shrink" iconOnly disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "decrease" })} title="Decrease Font Size (Ctrl+[)" />
+                  </RibbonRow>
+                  <RibbonRow>
+                    <RibbonButton label="Bold" icon="bold" iconOnly pressed={cmd.active("bold")} disabled={!textOn} onClick={() => cmd.run("bold", null)} title="Bold (Ctrl+B)" />
+                    <RibbonButton label="Italic" icon="italic" iconOnly pressed={cmd.active("italic")} disabled={!textOn} onClick={() => cmd.run("italic", null)} title="Italic (Ctrl+I)" />
+                    <RibbonButton label="Underline" icon="underline" iconOnly pressed={cmd.active("underline")} disabled={!textOn} onClick={() => cmd.run("underline", null)} title="Underline (Ctrl+U)" />
+                    <RibbonButton label="Strikethrough" icon="strike" iconOnly pressed={cmd.active("strikethrough")} disabled={!textOn} onClick={() => cmd.run("strikethrough", null)} />
+                    <RibbonButton label="Font Color" icon="fontColor" swatch={fontColor} iconOnly split disabled={!cmd.on("textColor")} onClick={() => pickColor("font", fontColor)} menuContent={colorMenu("font")} />
+                  </RibbonRow>
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Paragraph">
-                {(["l", "ctr", "r", "just"] as const).map((a) => (
-                  <RibbonButton key={a} label={ALIGN[a][1]} icon={ALIGN[a][0]} iconOnly pressed={cmd.state("alignment").value === a} disabled={!cmd.on("alignment")} onClick={() => cmd.run("alignment", { value: a })} />
-                ))}
+                <RibbonStack rows={2}>
+                  <RibbonRow>
+                    {(["l", "ctr", "r", "just"] as const).map((a) => (
+                      <RibbonButton key={a} label={ALIGN[a][1]} icon={ALIGN_ICON[a]} iconOnly pressed={cmd.state("alignment").value === a} disabled={!cmd.on("alignment")} onClick={() => cmd.run("alignment", { value: a })} />
+                    ))}
+                  </RibbonRow>
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Drawing">
-                <RibbonButton label="Shapes ▾" icon="◇" large disabled={!api} onClick={(e) => setMenu({ kind: "shapes", ...below(e) })} />
-                <RibbonButton label="Fill ▾" icon="🪣" disabled={!canShape && !shapeOn} onClick={(e) => setMenu({ kind: "palette", target: "fill", ...below(e) })} />
-                <RibbonButton label="Outline ▾" icon="▢" disabled={!canShape && !cmd.on("shapeStrokeColor")} onClick={(e) => setMenu({ kind: "palette", target: "outline", ...below(e) })} />
-              </RibbonGroup>
-              <RibbonGroup label="Arrange">
-                <RibbonButton label="Bring to Front" disabled={!canShape && !cmd.on("zOrder")} onClick={() => arrange("front")} />
-                <RibbonButton label="Send to Back" disabled={!canShape && !cmd.on("zOrder")} onClick={() => arrange("back")} />
-                <RibbonButton label="Forward" disabled={!canShape && !cmd.on("zOrder")} onClick={() => arrange("forward")} />
-                <RibbonButton label="Backward" disabled={!canShape && !cmd.on("zOrder")} onClick={() => arrange("backward")} />
-                <RibbonButton label="Delete" icon="🗑" disabled={!canShape && !cmd.on("deleteObject")} onClick={deleteShape} />
+                <RibbonButton label="Shapes" icon="shapes" large disabled={!api} menuContent={shapeGallery} />
+                <RibbonButton label="Arrange" icon="bringFront" large disabled={!canShape && !cmd.on("zOrder")} menu={[
+                  { label: "Bring to Front", icon: "bringFront", onClick: () => arrange("front") },
+                  { label: "Send to Back", icon: "sendBack", onClick: () => arrange("back") },
+                  { label: "Bring Forward", icon: "arrowUp", onClick: () => arrange("forward") },
+                  { label: "Send Backward", icon: "arrowDown", onClick: () => arrange("backward") },
+                  "separator",
+                  { label: "Delete", icon: "delete", shortcut: "Del", onClick: deleteShape },
+                ]} />
+                <RibbonStack>
+                  <RibbonButton label="Shape Fill" icon="fill" swatch="#4472c4" disabled={!canShape && !shapeOn} menuContent={colorMenu("fill")} />
+                  <RibbonButton label="Shape Outline" icon="outline" disabled={!canShape && !cmd.on("shapeStrokeColor")} menuContent={colorMenu("outline")} />
+                </RibbonStack>
               </RibbonGroup>
             </>
           ),
@@ -471,53 +535,76 @@ export function App() {
           content: (
             <>
               <RibbonGroup label="Slides">
-                <RibbonButton label="New Slide" icon="＋" large disabled={!cmd.on("insertSlide")} onClick={() => cmd.run("insertSlide", {})} />
+                <RibbonButton label="New Slide" icon="newSlide" large split disabled={!cmd.on("insertSlide")} onClick={() => cmd.run("insertSlide", {})} menu={() => [{ heading: "New slide with layout" }, ...layoutItems(false)]} />
               </RibbonGroup>
               <RibbonGroup label="Tables">
-                <RibbonButton label="Table ▾" icon="▦" large disabled={!api} onClick={(e) => setMenu({ kind: "table", ...below(e) })} />
-                <RibbonButton label="Row Above" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "row", position: "before" })} />
-                <RibbonButton label="Row Below" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "row", position: "after" })} />
-                <RibbonButton label="Column Left" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "column", position: "before" })} />
-                <RibbonButton label="Column Right" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "column", position: "after" })} />
-                <RibbonButton label="Delete Row" disabled={!cmd.on("tableDelete")} onClick={() => cmd.run("tableDelete", { kind: "row" })} />
-                <RibbonButton label="Delete Column" disabled={!cmd.on("tableDelete")} onClick={() => cmd.run("tableDelete", { kind: "column" })} />
+                <RibbonButton label="Table" icon="table" large disabled={!api} menuContent={(close) => <TablePicker onPick={(r, c) => { close(); insertTable(r, c); }} />} />
+                <RibbonStack>
+                  <RibbonButton label="Rows" icon="insertRow" disabled={!cmd.on("tableInsert")} menu={[
+                    { label: "Insert Above", icon: "insertRow", onClick: () => cmd.run("tableInsert", { kind: "row", position: "before" }) },
+                    { label: "Insert Below", icon: "insertRow", onClick: () => cmd.run("tableInsert", { kind: "row", position: "after" }) },
+                    { label: "Delete Row", icon: "deleteRow", disabled: !cmd.on("tableDelete"), onClick: () => cmd.run("tableDelete", { kind: "row" }) },
+                  ]} />
+                  <RibbonButton label="Columns" icon="insertColumn" disabled={!cmd.on("tableInsert")} menu={[
+                    { label: "Insert Left", icon: "insertColumn", onClick: () => cmd.run("tableInsert", { kind: "column", position: "before" }) },
+                    { label: "Insert Right", icon: "insertColumn", onClick: () => cmd.run("tableInsert", { kind: "column", position: "after" }) },
+                    { label: "Delete Column", icon: "deleteRow", disabled: !cmd.on("tableDelete"), onClick: () => cmd.run("tableDelete", { kind: "column" }) },
+                  ]} />
+                  <RibbonButton label="Delete Table" icon="delete" disabled={!cmd.on("tableDelete")} onClick={() => cmd.run("tableDelete", { kind: "table" })} />
+                </RibbonStack>
               </RibbonGroup>
               <RibbonGroup label="Images">
-                <RibbonButton label="Pictures" icon="🖼" large disabled={!api} onClick={() => void insertPicture()} />
+                <RibbonButton label="Pictures" icon="picture" large disabled={!api} onClick={() => void insertPicture()} title="Insert a picture from this device" />
               </RibbonGroup>
               <RibbonGroup label="Illustrations">
-                {SHAPES.slice(0, 8).map(([prst, label, icon]) => (
-                  <RibbonButton key={prst} label={label} icon={icon} iconOnly disabled={!api} onClick={() => insertShape(prst)} />
-                ))}
+                <RibbonButton label="Shapes" icon="shapes" large disabled={!api} menuContent={shapeGallery} />
               </RibbonGroup>
               <RibbonGroup label="Text">
-                <RibbonButton label="Text Box" icon="🅰" large disabled={!api} onClick={() => void insertTextBox()} />
-                <RibbonButton label="Draw Text Box" icon="⬚" pressed={cmd.state("tool").value === "textBox"} disabled={!cmd.on("tool")} onClick={() => cmd.run("tool", { value: "textBox" })} title="Drag on the slide to draw a text box" />
+                <RibbonButton label="Text Box" icon="textBox" large split disabled={!api} onClick={() => void insertTextBox()} menu={[
+                  { label: "Insert text box", icon: "textBox", onClick: () => void insertTextBox() },
+                  { label: "Draw text box", icon: "edit", description: "Drag on the slide to place it", onClick: () => cmd.run("tool", { value: "textBox" }) },
+                ]} />
               </RibbonGroup>
             </>
+          ),
+        },
+        {
+          id: "design",
+          label: "Design",
+          content: (
+            <RibbonGroup label="Customize">
+              <RibbonButton label="Slide Layout" icon="layout" large disabled={!api} menu={() => layoutItems(true)} />
+            </RibbonGroup>
           ),
         },
         {
           id: "show",
           label: "Slide Show",
           content: (
-            <RibbonGroup label="Start Slide Show">
-              <RibbonButton label="From Beginning" icon="▶" large disabled={!cmd.on("slideshow")} onClick={() => void present(true)} title="F5" />
-              <RibbonButton label="From Current Slide" icon="⏵" large disabled={!cmd.on("slideshow")} onClick={() => void present(false)} title="Shift+F5" />
-              <RibbonButton label={curHidden ? "Unhide Slide" : "Hide Slide"} icon="◌" large disabled={!api || busy} onClick={toggleHidden} />
-            </RibbonGroup>
+            <>
+              <RibbonGroup label="Start Slide Show">
+                <RibbonButton label="From Beginning" icon="present" large disabled={!cmd.on("slideshow")} onClick={() => void present(true)} title="From Beginning (F5)" />
+                <RibbonButton label="From Current Slide" icon="presentCurrent" large disabled={!cmd.on("slideshow")} onClick={() => void present(false)} title="From Current Slide (Shift+F5)" />
+              </RibbonGroup>
+              <RibbonGroup label="Set Up">
+                <RibbonButton label={curHidden ? "Unhide Slide" : "Hide Slide"} icon="hideSlide" large pressed={curHidden} disabled={!api || busy} onClick={toggleHidden} />
+              </RibbonGroup>
+            </>
           ),
         },
         {
           id: "view",
           label: "View",
           content: (
-            <RibbonGroup label="Zoom">
-              <RibbonButton label="Fit to Window" icon="⤢" large pressed={zoomState.value === "fit"} disabled={!cmd.on("zoom")} onClick={() => cmd.run("zoom", { scale: "fit" })} />
-              {[50, 75, 100, 150].map((z) => (
-                <RibbonButton key={z} label={`${z}%`} pressed={zoomState.value === z / 100} disabled={!cmd.on("zoom")} onClick={() => cmd.run("zoom", { scale: z / 100 })} />
-              ))}
-            </RibbonGroup>
+            <>
+              <RibbonGroup label="Show">
+                <RibbonButton label="Notes" icon="notes" large pressed={showNotes} onClick={() => setShowNotes((n) => !n)} />
+              </RibbonGroup>
+              <RibbonGroup label="Zoom">
+                <RibbonButton label="Zoom" icon="zoom" large disabled={!cmd.on("zoom")} menu={[50, 75, 100, 150, 200].map((z) => ({ label: `${z}%`, checked: zoomState.value === z / 100, onClick: () => cmd.run("zoom", { scale: z / 100 }) }))} />
+                <RibbonButton label="Fit to Window" icon="fit" large pressed={zoomState.value === "fit"} disabled={!cmd.on("zoom")} onClick={() => cmd.run("zoom", { scale: "fit" })} />
+              </RibbonGroup>
+            </>
           ),
         },
       ]}
@@ -527,7 +614,7 @@ export function App() {
   // ---- the editor ---------------------------------------------------------------
 
   const editor = opened && (
-    <div className={"sl-engine" + (isPhone ? " sl-engine-phone" : "")}>
+    <div className={"sl-engine" + (isPhone ? " sl-engine-phone" : "") + (!isPhone && !showNotes ? " sl-engine-nonotes" : "")}>
       <PptxEditor
         key={opened.key}
         file={opened.bytes}
@@ -564,13 +651,18 @@ export function App() {
   const overlays = (
     <>
       {menu?.kind === "file" && (
-        <Popup x={0} y={32} onClose={() => setMenu(null)}>
-          <button onClick={() => { setMenu(null); newPresentation(); }}>New (Ctrl+N)</button>
-          <button onClick={() => { setMenu(null); open(); }}>Open… (Ctrl+O)</button>
-          <hr />
-          <button disabled={!api} onClick={() => { setMenu(null); void save(); }}>Save (Ctrl+S)</button>
-          <button disabled={!api} onClick={() => { setMenu(null); void save(true); }}>Save As… (F12)</button>
-        </Popup>
+        <DropMenu
+          anchor={{ x: 8, y: 70 }}
+          onClose={() => setMenu(null)}
+          minWidth={240}
+          items={[
+            { label: "New", icon: "new", shortcut: "Ctrl+N", onClick: newPresentation },
+            { label: "Open…", icon: "open", shortcut: "Ctrl+O", onClick: open },
+            "separator",
+            { label: "Save", icon: "save", shortcut: "Ctrl+S", disabled: !api, onClick: () => void save() },
+            { label: "Save As…", icon: "saveAs", shortcut: "F12", disabled: !api, onClick: () => void save(true) },
+          ]}
+        />
       )}
       {menu?.kind === "layout" && (
         <Popup x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
@@ -637,29 +729,29 @@ export function App() {
     const isText = target?.kind === "text";
     const toolbar = !api ? null : isText ? (
       <>
-        <PhoneButton icon={<b>B</b>} label="Bold" active={cmd.active("bold")} onClick={() => cmd.run("bold", null)} />
-        <PhoneButton icon={<i>I</i>} label="Italic" active={cmd.active("italic")} onClick={() => cmd.run("italic", null)} />
-        <PhoneButton icon={<u>U</u>} label="Underline" active={cmd.active("underline")} onClick={() => cmd.run("underline", null)} />
-        <PhoneButton icon="A⁻" label="Smaller" onClick={() => cmd.run("fontSizeStep", { direction: "decrease" })} />
-        <PhoneButton icon="A⁺" label="Bigger" onClick={() => cmd.run("fontSizeStep", { direction: "increase" })} />
-        <PhoneButton icon={<span style={{ color: cmd.state("textColor").value ?? "#c00000" }}>A</span>} label="Color" onClick={() => setMenu(bottomMenu("palette", { target: "font" }))} />
+        <PhoneButton icon="bold" label="Bold" active={cmd.active("bold")} onClick={() => cmd.run("bold", null)} />
+        <PhoneButton icon="italic" label="Italic" active={cmd.active("italic")} onClick={() => cmd.run("italic", null)} />
+        <PhoneButton icon="underline" label="Underline" active={cmd.active("underline")} onClick={() => cmd.run("underline", null)} />
+        <PhoneButton icon="shrink" label="Smaller" onClick={() => cmd.run("fontSizeStep", { direction: "decrease" })} />
+        <PhoneButton icon="grow" label="Bigger" onClick={() => cmd.run("fontSizeStep", { direction: "increase" })} />
+        <PhoneButton icon={<Icon name="fontColor" size={22} swatch={cmd.state("textColor").value ?? "#c00000"} />} label="Color" onClick={() => setMenu(bottomMenu("palette", { target: "font" }))} />
       </>
     ) : hasShape ? (
       <>
-        <PhoneButton icon="✕" label="Deselect" onClick={() => api.clearSelection()} />
-        <PhoneButton icon="🪣" label="Fill" disabled={!canShape && !shapeOn} onClick={() => setMenu(bottomMenu("palette", { target: "fill" }))} />
-        <PhoneButton icon="▢" label="Outline" disabled={!canShape && !cmd.on("shapeStrokeColor")} onClick={() => setMenu(bottomMenu("palette", { target: "outline" }))} />
-        <PhoneButton icon="⧉" label="Copy" disabled={!cmd.on("copy")} onClick={() => cmd.run("copy", null)} />
-        <PhoneButton icon="🗑" label="Delete" disabled={!canShape && !cmd.on("deleteObject")} onClick={deleteShape} />
+        <PhoneButton icon="close" label="Deselect" onClick={() => api.clearSelection()} />
+        <PhoneButton icon="fill" label="Fill" disabled={!canShape && !shapeOn} onClick={() => setMenu(bottomMenu("palette", { target: "fill" }))} />
+        <PhoneButton icon="outline" label="Outline" disabled={!canShape && !cmd.on("shapeStrokeColor")} onClick={() => setMenu(bottomMenu("palette", { target: "outline" }))} />
+        <PhoneButton icon="duplicate" label="Copy" disabled={!cmd.on("copy")} onClick={() => cmd.run("copy", null)} />
+        <PhoneButton icon="delete" label="Delete" disabled={!canShape && !cmd.on("deleteObject")} onClick={deleteShape} />
       </>
     ) : (
       <>
-        <PhoneButton icon="＋" label="New slide" disabled={!cmd.on("insertSlide")} onClick={() => cmd.run("insertSlide", {})} />
-        <PhoneButton icon="🅰" label="Text box" onClick={() => void insertTextBox()} />
-        <PhoneButton icon="◇" label="Shape" onClick={() => setMenu(bottomMenu("shapes"))} />
-        <PhoneButton icon="🖼" label="Picture" onClick={() => void insertPicture()} />
-        <PhoneButton icon="▦" label="Table" onClick={() => setMenu(bottomMenu("table"))} />
-        <PhoneButton icon="📋" label="Paste" disabled={!cmd.on("paste")} onClick={() => cmd.run("paste", null)} />
+        <PhoneButton icon="newSlide" label="New slide" disabled={!cmd.on("insertSlide")} onClick={() => cmd.run("insertSlide", {})} />
+        <PhoneButton icon="textBox" label="Text box" onClick={() => void insertTextBox()} />
+        <PhoneButton icon="shapes" label="Shape" onClick={() => setMenu(bottomMenu("shapes"))} />
+        <PhoneButton icon="picture" label="Picture" onClick={() => void insertPicture()} />
+        <PhoneButton icon="table" label="Table" onClick={() => setMenu(bottomMenu("table"))} />
+        <PhoneButton icon="paste" label="Paste" disabled={!cmd.on("paste")} onClick={() => cmd.run("paste", null)} />
       </>
     );
     const tabs = !api ? undefined : [
@@ -671,34 +763,34 @@ export function App() {
             <PhoneGroup title="Font">
               <div className="sl-phone-fontrow">
                 {fontSelect("sl-phone-select")}
-                <PhoneIconBtn icon="−" label="Smaller" disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "decrease" })} />
+                <PhoneIconBtn icon="minus" label="Smaller" disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "decrease" })} />
                 <span className="sl-phone-size">{sizeState.value ?? ""}</span>
-                <PhoneIconBtn icon="+" label="Bigger" disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "increase" })} />
+                <PhoneIconBtn icon="plus" label="Bigger" disabled={!cmd.on("fontSizeStep")} onClick={() => cmd.run("fontSizeStep", { direction: "increase" })} />
               </div>
               <PhoneIconRow>
-                <PhoneIconBtn icon={<b>B</b>} label="Bold" active={cmd.active("bold")} disabled={!textOn} onClick={() => cmd.run("bold", null)} />
-                <PhoneIconBtn icon={<i>I</i>} label="Italic" active={cmd.active("italic")} disabled={!textOn} onClick={() => cmd.run("italic", null)} />
-                <PhoneIconBtn icon={<u>U</u>} label="Underline" active={cmd.active("underline")} disabled={!textOn} onClick={() => cmd.run("underline", null)} />
-                <PhoneIconBtn icon={<s>S</s>} label="Strikethrough" active={cmd.active("strikethrough")} disabled={!textOn} onClick={() => cmd.run("strikethrough", null)} />
-                <PhoneIconBtn icon={<span style={{ borderBottom: `3px solid ${cmd.state("textColor").value ?? "#c00000"}` }}>A</span>} label="Font color" disabled={!cmd.on("textColor")} onClick={() => setMenu(bottomMenu("palette", { target: "font" }))} />
+                <PhoneIconBtn icon="bold" label="Bold" active={cmd.active("bold")} disabled={!textOn} onClick={() => cmd.run("bold", null)} />
+                <PhoneIconBtn icon="italic" label="Italic" active={cmd.active("italic")} disabled={!textOn} onClick={() => cmd.run("italic", null)} />
+                <PhoneIconBtn icon="underline" label="Underline" active={cmd.active("underline")} disabled={!textOn} onClick={() => cmd.run("underline", null)} />
+                <PhoneIconBtn icon="strike" label="Strikethrough" active={cmd.active("strikethrough")} disabled={!textOn} onClick={() => cmd.run("strikethrough", null)} />
+                <PhoneIconBtn icon={<Icon name="fontColor" size={22} swatch={cmd.state("textColor").value ?? "#c00000"} />} label="Font color" disabled={!cmd.on("textColor")} onClick={() => setMenu(bottomMenu("palette", { target: "font" }))} />
               </PhoneIconRow>
             </PhoneGroup>
             <PhoneGroup title="Paragraph">
               <PhoneIconRow>
                 {(["l", "ctr", "r", "just"] as const).map((a) => (
-                  <PhoneIconBtn key={a} icon={ALIGN[a][0]} label={ALIGN[a][1]} active={cmd.state("alignment").value === a} disabled={!cmd.on("alignment")} onClick={() => cmd.run("alignment", { value: a })} />
+                  <PhoneIconBtn key={a} icon={ALIGN_ICON[a]} label={ALIGN[a][1]} active={cmd.state("alignment").value === a} disabled={!cmd.on("alignment")} onClick={() => cmd.run("alignment", { value: a })} />
                 ))}
               </PhoneIconRow>
             </PhoneGroup>
             <PhoneGroup title="Shape">
-              <PhoneCmd icon="🪣" label="Shape fill" disabled={!canShape && !shapeOn} onClick={() => setMenu(bottomMenu("palette", { target: "fill" }))} />
-              <PhoneCmd icon="▢" label="Shape outline" disabled={!canShape && !cmd.on("shapeStrokeColor")} onClick={() => setMenu(bottomMenu("palette", { target: "outline" }))} />
-              <PhoneCmd icon="⤒" label="Bring to front" disabled={!canShape && !cmd.on("zOrder")} onClick={() => arrange("front")} />
-              <PhoneCmd icon="⤓" label="Send to back" disabled={!canShape && !cmd.on("zOrder")} onClick={() => arrange("back")} />
-              <PhoneCmd icon="✂" label="Cut" disabled={!cmd.on("cut")} onClick={() => cmd.run("cut", null)} />
-              <PhoneCmd icon="⧉" label="Copy" disabled={!cmd.on("copy")} onClick={() => cmd.run("copy", null)} />
-              <PhoneCmd icon="📋" label="Paste" disabled={!cmd.on("paste")} onClick={() => cmd.run("paste", null)} />
-              <PhoneCmd icon="🗑" label="Delete" disabled={!canShape && !cmd.on("deleteObject")} onClick={deleteShape} />
+              <PhoneCmd icon="fill" label="Shape fill" disabled={!canShape && !shapeOn} onClick={() => setMenu(bottomMenu("palette", { target: "fill" }))} />
+              <PhoneCmd icon="outline" label="Shape outline" disabled={!canShape && !cmd.on("shapeStrokeColor")} onClick={() => setMenu(bottomMenu("palette", { target: "outline" }))} />
+              <PhoneCmd icon="bringFront" label="Bring to front" disabled={!canShape && !cmd.on("zOrder")} onClick={() => arrange("front")} />
+              <PhoneCmd icon="sendBack" label="Send to back" disabled={!canShape && !cmd.on("zOrder")} onClick={() => arrange("back")} />
+              <PhoneCmd icon="cut" label="Cut" disabled={!cmd.on("cut")} onClick={() => cmd.run("cut", null)} />
+              <PhoneCmd icon="duplicate" label="Copy" disabled={!cmd.on("copy")} onClick={() => cmd.run("copy", null)} />
+              <PhoneCmd icon="paste" label="Paste" disabled={!cmd.on("paste")} onClick={() => cmd.run("paste", null)} />
+              <PhoneCmd icon="delete" label="Delete" disabled={!canShape && !cmd.on("deleteObject")} onClick={deleteShape} />
             </PhoneGroup>
           </>
         ),
@@ -709,10 +801,10 @@ export function App() {
         content: (
           <>
             <PhoneGroup>
-              <PhoneCmd icon="＋" label="New slide" disabled={!cmd.on("insertSlide")} onClick={() => cmd.run("insertSlide", {})} />
-              <PhoneCmd icon="🅰" label="Text box" onClick={() => void insertTextBox()} />
-              <PhoneCmd icon="🖼" label="Picture" onClick={() => void insertPicture()} />
-              <PhoneCmd icon="▦" label="Table" onClick={() => setMenu(bottomMenu("table"))} />
+              <PhoneCmd icon="newSlide" label="New slide" disabled={!cmd.on("insertSlide")} onClick={() => cmd.run("insertSlide", {})} />
+              <PhoneCmd icon="textBox" label="Text box" onClick={() => void insertTextBox()} />
+              <PhoneCmd icon="picture" label="Picture" onClick={() => void insertPicture()} />
+              <PhoneCmd icon="table" label="Table" onClick={() => setMenu(bottomMenu("table"))} />
             </PhoneGroup>
             <PhoneGroup title="Shapes">
               <PhoneGrid>
@@ -722,16 +814,16 @@ export function App() {
               </PhoneGrid>
             </PhoneGroup>
             <PhoneGroup title="Table">
-              <PhoneCmd icon="⤒" label="Insert row above" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "row", position: "before" })} />
-              <PhoneCmd icon="⤓" label="Insert row below" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "row", position: "after" })} />
-              <PhoneCmd icon="⇤" label="Insert column left" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "column", position: "before" })} />
-              <PhoneCmd icon="⇥" label="Insert column right" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "column", position: "after" })} />
-              <PhoneCmd icon="✕" label="Delete row" disabled={!cmd.on("tableDelete")} onClick={() => cmd.run("tableDelete", { kind: "row" })} />
-              <PhoneCmd icon="✕" label="Delete column" disabled={!cmd.on("tableDelete")} onClick={() => cmd.run("tableDelete", { kind: "column" })} />
+              <PhoneCmd icon="bringFront" label="Insert row above" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "row", position: "before" })} />
+              <PhoneCmd icon="sendBack" label="Insert row below" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "row", position: "after" })} />
+              <PhoneCmd icon="insertColumn" label="Insert column left" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "column", position: "before" })} />
+              <PhoneCmd icon="insertColumn" label="Insert column right" disabled={!cmd.on("tableInsert")} onClick={() => cmd.run("tableInsert", { kind: "column", position: "after" })} />
+              <PhoneCmd icon="close" label="Delete row" disabled={!cmd.on("tableDelete")} onClick={() => cmd.run("tableDelete", { kind: "row" })} />
+              <PhoneCmd icon="close" label="Delete column" disabled={!cmd.on("tableDelete")} onClick={() => cmd.run("tableDelete", { kind: "column" })} />
             </PhoneGroup>
             <PhoneGroup title="New slide with layout">
               {layoutOptions.filter((o) => o.args.layoutPartPath).map((o) => (
-                <PhoneCmd key={o.args.layoutPartPath!} icon="▭" label={o.label} onClick={() => cmd.run("insertSlide", o.args)} />
+                <PhoneCmd key={o.args.layoutPartPath!} icon="layout" label={o.label} onClick={() => cmd.run("insertSlide", o.args)} />
               ))}
             </PhoneGroup>
           </>
@@ -743,16 +835,16 @@ export function App() {
         content: (
           <>
             <PhoneGroup>
-              <PhoneCmd icon="🗒" label="Speaker notes" detail={curSlide?.notes ? "Has notes" : "None"} onClick={() => setNotesOpen(true)} />
-              <PhoneCmd icon="⧉" label="Duplicate slide" disabled={!cmd.on("duplicateSlide")} onClick={() => cmd.run("duplicateSlide", null)} />
-              <PhoneCmd icon="↑" label="Move slide earlier" disabled={slideNo <= 1} onClick={() => moveSlide(-1)} />
-              <PhoneCmd icon="↓" label="Move slide later" disabled={slideNo >= slideCount} onClick={() => moveSlide(1)} />
-              <PhoneCmd icon="◌" label={curHidden ? "Unhide slide" : "Hide slide"} disabled={busy} onClick={toggleHidden} />
-              <PhoneCmd icon="🗑" label="Delete slide" disabled={!cmd.on("deleteSlide")} onClick={() => cmd.run("deleteSlide", null)} />
+              <PhoneCmd icon="notes" label="Speaker notes" detail={curSlide?.notes ? "Has notes" : "None"} onClick={() => setNotesOpen(true)} />
+              <PhoneCmd icon="duplicate" label="Duplicate slide" disabled={!cmd.on("duplicateSlide")} onClick={() => cmd.run("duplicateSlide", null)} />
+              <PhoneCmd icon="arrowUp" label="Move slide earlier" disabled={slideNo <= 1} onClick={() => moveSlide(-1)} />
+              <PhoneCmd icon="arrowDown" label="Move slide later" disabled={slideNo >= slideCount} onClick={() => moveSlide(1)} />
+              <PhoneCmd icon="hideSlide" label={curHidden ? "Unhide slide" : "Hide slide"} disabled={busy} onClick={toggleHidden} />
+              <PhoneCmd icon="delete" label="Delete slide" disabled={!cmd.on("deleteSlide")} onClick={() => cmd.run("deleteSlide", null)} />
             </PhoneGroup>
             <PhoneGroup title="Change layout">
               {layoutOptions.filter((o) => o.args.layoutPartPath).map((o) => (
-                <PhoneCmd key={o.args.layoutPartPath!} icon="▭" label={o.label} onClick={() => changeLayout(o.args.layoutPartPath!)} />
+                <PhoneCmd key={o.args.layoutPartPath!} icon="layout" label={o.label} onClick={() => changeLayout(o.args.layoutPartPath!)} />
               ))}
             </PhoneGroup>
           </>
@@ -763,8 +855,8 @@ export function App() {
         label: "Slide Show",
         content: (
           <PhoneGroup>
-            <PhoneCmd icon="▶" label="From beginning" onClick={() => void present(true)} />
-            <PhoneCmd icon="⏵" label="From current slide" onClick={() => void present(false)} />
+            <PhoneCmd icon="present" label="From beginning" onClick={() => void present(true)} />
+            <PhoneCmd icon="presentCurrent" label="From current slide" onClick={() => void present(false)} />
           </PhoneGroup>
         ),
       },
@@ -773,29 +865,30 @@ export function App() {
       <>
         <PhoneShell
           appName="Slides"
+          appIcon="S"
           docName={opened ? file.name : undefined}
           dirty={dirty}
           menu={[
-            { icon: "📄", label: "New", onClick: newPresentation },
-            { icon: "📂", label: "Open", onClick: open },
-            { icon: "💾", label: "Save", onClick: () => void save(), disabled: !api },
-            { icon: "📑", label: "Save As", onClick: () => void save(true), disabled: !api },
-            { icon: "▶", label: "Present", onClick: () => void present(true), disabled: !api },
+            { icon: "new", label: "New", onClick: newPresentation },
+            { icon: "open", label: "Open", onClick: open },
+            { icon: "save", label: "Save", onClick: () => void save(), disabled: !api },
+            { icon: "saveAs", label: "Save As", onClick: () => void save(true), disabled: !api },
+            { icon: "present", label: "Present", onClick: () => void present(true), disabled: !api },
           ]}
           actions={api && (
             <>
-              <button className="os-phone-iconbtn" aria-label="Undo" disabled={!cmd.on("undo")} onClick={() => cmd.run("undo", null)}>↶</button>
-              <button className="os-phone-iconbtn" aria-label="Redo" disabled={!cmd.on("redo")} onClick={() => cmd.run("redo", null)}>↷</button>
-              <button className="os-phone-iconbtn" aria-label="Present" onClick={() => void present(false)}>▶</button>
+              <button className="os-phone-iconbtn" aria-label="Undo" disabled={!cmd.on("undo")} onClick={() => cmd.run("undo", null)}><Icon name="undo" size={22} /></button>
+              <button className="os-phone-iconbtn" aria-label="Redo" disabled={!cmd.on("redo")} onClick={() => cmd.run("redo", null)}><Icon name="redo" size={22} /></button>
+              <button className="os-phone-iconbtn" aria-label="Present" onClick={() => void present(false)}><Icon name="present" size={22} /></button>
             </>
           )}
           tabs={tabs}
           toolbar={toolbar}
           bottomStrip={api && (
             <div className="sl-phone-slidebar">
-              <button className="os-phone-iconbtn" aria-label="Previous slide" disabled={slideNo <= 1} onClick={() => void api.goToSlide(slideNo - 1)}>‹</button>
+              <button className="os-phone-iconbtn" aria-label="Previous slide" disabled={slideNo <= 1} onClick={() => void api.goToSlide(slideNo - 1)}><Icon name="chevronLeft" size={20} /></button>
               <span>Slide {slideNo} of {slideCount}{curHidden ? " (hidden)" : ""}</span>
-              <button className="os-phone-iconbtn" aria-label="Next slide" disabled={slideNo >= slideCount} onClick={() => void api.goToSlide(slideNo + 1)}>›</button>
+              <button className="os-phone-iconbtn" aria-label="Next slide" disabled={slideNo >= slideCount} onClick={() => void api.goToSlide(slideNo + 1)}><Icon name="chevronRight" size={20} /></button>
             </div>
           )}
         >
@@ -812,8 +905,25 @@ export function App() {
     <>
       <AppShell
         appName="Slides"
+        appIcon="S"
         docName={opened ? file.name : undefined}
         dirty={dirty}
+        saveState={file.path ? "Saved to this PC" : opened ? "Not saved yet" : undefined}
+        quickAccess={[
+          { icon: "save", label: "Save (Ctrl+S)", onClick: () => void save(), disabled: !api },
+          { icon: "undo", label: "Undo (Ctrl+Z)", onClick: () => cmd.run("undo", null), disabled: !cmd.on("undo") },
+          { icon: "redo", label: "Redo (Ctrl+Y)", onClick: () => cmd.run("redo", null), disabled: !cmd.on("redo") },
+          { icon: "present", label: "Start From Beginning (F5)", onClick: () => void present(true), disabled: !cmd.on("slideshow") },
+        ]}
+        commands={commands}
+        statusRight={api && (
+          <>
+            <button className={"os-statusbtn" + (showNotes ? " on" : "")} title="Show or hide speaker notes" onClick={() => setShowNotes((n) => !n)}><Icon name="notes" size={14} /> Notes</button>
+            <button className="os-statusbtn on" title="Normal view" aria-label="Normal view"><Icon name="normalView" size={14} /></button>
+            <button className="os-statusbtn" title="Slide Show (Shift+F5)" aria-label="Slide show" onClick={() => void present(false)}><Icon name="present" size={14} /></button>
+          </>
+        )}
+        zoom={api ? { value: zoomValue, min: 0.1, max: 5, onChange: (z) => cmd.run("zoom", { scale: Math.max(0.1, Math.min(5, z)) }), onFit: () => cmd.run("zoom", { scale: "fit" }) } : undefined}
         ribbon={ribbon}
         status={api ? <>
           <span>Slide {slideNo} of {slideCount}{curHidden ? " (hidden)" : ""}</span>
